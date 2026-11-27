@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -26,6 +27,18 @@ const firestoreProjectConfig = {
 };
 
 const app = initializeApp(firestoreProjectConfig);
+
+// App Check blocks scripted registrations that bypass this page (bots filling
+// the seat quota). It only activates when a reCAPTCHA Enterprise site key is
+// configured; enforce it for Firestore in the Firebase Console afterwards.
+const appCheckSiteKey = import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY;
+if (appCheckSiteKey) {
+  initializeAppCheck(app, {
+    provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey),
+    isTokenAutoRefreshEnabled: true,
+  });
+}
+
 export const db = getFirestore(app, firestoreProjectConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 

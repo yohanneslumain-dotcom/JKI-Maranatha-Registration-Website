@@ -133,7 +133,7 @@ export async function syncRegistrationsToGoogleSheet(
   const writeRange = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1'));
   const writeUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
-  )}/values/${writeRange}?valueInputOption=USER_ENTERED`;
+  )}/values/${writeRange}?valueInputOption=RAW`;
 
   const writeRes = await fetch(writeUrl, {
     method: 'PUT',

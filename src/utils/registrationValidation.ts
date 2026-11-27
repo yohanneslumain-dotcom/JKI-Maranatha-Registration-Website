@@ -212,6 +212,15 @@ export function validateRegistrationInput(
   };
 }
 
+// Spreadsheet apps evaluate cells starting with these characters as formulas,
+// so registrant-supplied text like "=HYPERLINK(...)" could run when the CSV is
+// opened. A leading apostrophe forces the cell to be read as plain text.
+const FORMULA_TRIGGER_REGEX = /^[=+\-@\t\r]/;
+
+export function neutralizeSpreadsheetFormula(value: string): string {
+  return FORMULA_TRIGGER_REGEX.test(value) ? `'${value}` : value;
+}
+
 function escapeCsvCell(value: string | number | boolean): string {
   const str = String(value);
   if (/[",\n\r]/.test(str)) {
@@ -239,12 +248,12 @@ export function buildRegistrationCsv(records: RegistrationRecord[]): string {
     return [
       rec.ticketCode,
       dateStr,
-      rec.fullName,
-      rec.email,
+      neutralizeSpreadsheetFormula(rec.fullName),
+      neutralizeSpreadsheetFormula(rec.email),
       rec.phone,
       sessionLabel,
       rec.seatCount,
-      rec.companions.length > 0 ? rec.companions.join('; ') : '-',
+      rec.companions.length > 0 ? neutralizeSpreadsheetFormula(rec.companions.join('; ')) : '-',
       rec.checkedIn ? 'Sudah Hadir' : 'Belum Hadir',
     ]
       .map(escapeCsvCell)
@@ -289,7 +298,9 @@ export function buildGoogleSheetValues(records: RegistrationRecord[]): (string |
       dateStr,
       rec.fullName,
       rec.email,
-      `'${rec.phone}`,
+      // Written with valueInputOption=RAW, so the phone stays text (leading
+      // zero kept) and names are never evaluated as formulas.
+      rec.phone,
       sessionLabel,
       rec.seatCount,
       rec.companions.length > 0 ? rec.companions.join(', ') : '-',
