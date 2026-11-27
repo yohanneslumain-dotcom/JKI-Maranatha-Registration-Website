@@ -1,0 +1,229 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helper primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidServiceId(serviceId) {
+      return serviceId is string && (serviceId == 'pagi' || serviceId == 'sore');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'yohanneslumain@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCompanionEntry(list, idx) {
+      return list[idx] is string && list[idx].size() >= 2 && list[idx].size() <= 120;
+    }
+
+    function isValidCompanions(companions, seatCount) {
+      return companions is list &&
+        companions.size() == seatCount - 1 &&
+        companions.size() <= 4 &&
+        (companions.size() < 1 || isValidCompanionEntry(companions, 0)) &&
+        (companions.size() < 2 || isValidCompanionEntry(companions, 1)) &&
+        (companions.size() < 3 || isValidCompanionEntry(companions, 2)) &&
+        (companions.size() < 4 || isValidCompanionEntry(companions, 3));
+    }
+
+    function isValidRegistration(data, emailHash) {
+      return data.keys().hasAll([
+          'emailHash', 'email', 'fullName', 'phone',
+          'serviceId', 'seatCount', 'companions',
+          'ticketCode', 'checkedIn', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'emailHash', 'email', 'fullName', 'phone',
+          'serviceId', 'seatCount', 'companions',
+          'ticketCode', 'checkedIn', 'createdAt'
+        ]) &&
+        data.emailHash is string &&
+        data.emailHash == emailHash &&
+        data.email is string &&
+        data.email.size() >= 5 &&
+        data.email.size() <= 150 &&
+        data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        data.fullName is string &&
+        data.fullName.size() >= 2 &&
+        data.fullName.size() <= 120 &&
+        data.phone is string &&
+        data.phone.size() >= 8 &&
+        data.phone.size() <= 20 &&
+        data.phone.matches('^[0-9+\\-\\s]{8,20}$') &&
+        isValidServiceId(data.serviceId) &&
+        data.seatCount is int &&
+        data.seatCount >= 1 &&
+        data.seatCount <= 5 &&
+        isValidCompanions(data.companions, data.seatCount) &&
+        data.ticketCode is string &&
+        data.ticketCode.size() == 10 &&
+        data.ticketCode.matches('^MRN-[A-Z0-9]{6}$') &&
+        data.checkedIn is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEmailLock(data, emailHash) {
+      return data.keys().hasAll(['emailHash', 'serviceId', 'createdAt']) &&
+        data.keys().hasOnly(['emailHash', 'serviceId', 'createdAt']) &&
+        data.emailHash is string &&
+        data.emailHash == emailHash &&
+        isValidServiceId(data.serviceId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidServiceQuota(data, serviceId) {
+      return data.keys().hasAll([
+          'serviceId', 'capacity', 'bookedSeats',
+          'isOpen', 'lastRegistrationHash', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'serviceId', 'capacity', 'bookedSeats',
+          'isOpen', 'lastRegistrationHash', 'updatedAt'
+        ]) &&
+        data.serviceId is string &&
+        data.serviceId == serviceId &&
+        data.capacity is int &&
+        data.capacity >= 1 &&
+        data.capacity <= 2000 &&
+        data.bookedSeats is int &&
+        data.bookedSeats >= 0 &&
+        data.bookedSeats <= data.capacity &&
+        data.isOpen is bool &&
+        data.lastRegistrationHash is string &&
+        data.lastRegistrationHash.size() <= 64 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['role', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['role', 'email', 'createdAt']) &&
+        data.role is string &&
+        data.role == 'admin' &&
+        data.email is string &&
+        data.email.size() >= 5 &&
+        data.email.size() <= 150 &&
+        data.createdAt is timestamp;
+    }
+
+    // Collection 1: Private PII registration records
+    match /registrations/{emailHash} {
+      allow get: if isValidEmailHash(emailHash) && isAdmin();
+      allow list: if isAdmin();
+
+      // Public atomic registration (no Google sign-in required for congregants;
+      // duplicate email attempts automatically hit 'update' and are rejected)
+      allow create: if isValidEmailHash(emailHash) &&
+        isValidRegistration(incoming(), emailHash) &&
+        incoming().checkedIn == false &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/emailLocks/$(emailHash)) &&
+        existsAfter(/databases/$(database)/documents/serviceQuotas/$(incoming().serviceId)) &&
+        getAfter(/databases/$(database)/documents/serviceQuotas/$(incoming().serviceId)).data.lastRegistrationHash == emailHash;
+
+      // Admin check-in toggle only
+      allow update: if isValidEmailHash(emailHash) &&
+        isAdmin() &&
+        isValidRegistration(incoming(), emailHash) &&
+        incoming().emailHash == existing().emailHash &&
+        incoming().email == existing().email &&
+        incoming().serviceId == existing().serviceId &&
+        incoming().seatCount == existing().seatCount &&
+        incoming().ticketCode == existing().ticketCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['checkedIn']);
+
+      allow delete: if isValidEmailHash(emailHash) && isAdmin();
+    }
+
+    // Collection 2: Non-PII duplicate-email lock (exact hash lookup only; never listable)
+    match /emailLocks/{emailHash} {
+      allow get: if isValidEmailHash(emailHash);
+      allow list: if false;
+
+      allow create: if isValidEmailHash(emailHash) &&
+        isValidEmailLock(incoming(), emailHash) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/registrations/$(emailHash));
+
+      allow update: if false;
+      allow delete: if isValidEmailHash(emailHash) && isAdmin();
+    }
+
+    // Collection 3: Public aggregate seat quotas ('pagi' and 'sore')
+    match /serviceQuotas/{serviceId} {
+      allow get: if isValidServiceId(serviceId);
+      allow list: if false;
+
+      allow create: if isValidServiceId(serviceId) &&
+        isValidServiceQuota(incoming(), serviceId) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().capacity == 400 &&
+            incoming().isOpen == true &&
+            isValidEmailHash(incoming().lastRegistrationHash) &&
+            !exists(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)) &&
+            existsAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)) &&
+            getAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)).data.serviceId == serviceId &&
+            incoming().bookedSeats == getAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)).data.seatCount
+          )
+        );
+
+      allow update: if isValidServiceId(serviceId) &&
+        isValidServiceQuota(incoming(), serviceId) &&
+        incoming().updatedAt == request.time && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['capacity', 'bookedSeats', 'isOpen', 'lastRegistrationHash', 'updatedAt'])
+          ) ||
+          (
+            existing().isOpen == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['bookedSeats', 'lastRegistrationHash', 'updatedAt']) &&
+            isValidEmailHash(incoming().lastRegistrationHash) &&
+            !exists(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)) &&
+            existsAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)) &&
+            getAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)).data.serviceId == serviceId &&
+            incoming().bookedSeats == existing().bookedSeats + getAfter(/databases/$(database)/documents/registrations/$(incoming().lastRegistrationHash)).data.seatCount &&
+            incoming().bookedSeats <= existing().capacity
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Collection 4: Committee Admin RBAC
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+  }
+}

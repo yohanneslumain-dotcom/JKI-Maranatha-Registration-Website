@@ -1,0 +1,181 @@
+{
+  "entities": {
+    "Registration": {
+      "title": "Christmas Service Registration",
+      "description": "A single registration entry for Ibadah Natal JKI Maranatha, strictly unique per normalized email hash.",
+      "type": "object",
+      "properties": {
+        "emailHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of normalized lowercase email address used as document ID.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Registrant email address (PII, admin-only readable).",
+          "minLength": 5,
+          "maxLength": 150,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Registrant full name.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "description": "Active WhatsApp / mobile phone number.",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s]{8,20}$"
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Selected Christmas worship service session (only 1 of 2 allowed).",
+          "enum": ["pagi", "sore"]
+        },
+        "seatCount": {
+          "type": "integer",
+          "description": "Total seats reserved including registrant (1 to 5)."
+        },
+        "companions": {
+          "type": "array",
+          "description": "Full names of accompanying guests (length must equal seatCount - 1, max 4)."
+        },
+        "ticketCode": {
+          "type": "string",
+          "description": "Unique check-in confirmation code shown to ushers.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^MRN-[A-Z0-9]{6}$"
+        },
+        "checkedIn": {
+          "type": "boolean",
+          "description": "Whether the party has been checked in by an usher."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of registration creation."
+        }
+      },
+      "required": [
+        "emailHash",
+        "email",
+        "fullName",
+        "phone",
+        "serviceId",
+        "seatCount",
+        "companions",
+        "ticketCode",
+        "checkedIn",
+        "createdAt"
+      ]
+    },
+    "EmailLock": {
+      "title": "Email Uniqueness Lock",
+      "description": "Non-PII lock document keyed by SHA-256 email hash to enforce 1 registration per email without exposing registrant details.",
+      "type": "object",
+      "properties": {
+        "emailHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "serviceId": {
+          "type": "string",
+          "enum": ["pagi", "sore"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["emailHash", "serviceId", "createdAt"]
+    },
+    "ServiceQuota": {
+      "title": "Service Session Quota",
+      "description": "Publicly readable aggregate seat counter for each Christmas service session (400 seats per session).",
+      "type": "object",
+      "properties": {
+        "serviceId": {
+          "type": "string",
+          "enum": ["pagi", "sore"]
+        },
+        "capacity": {
+          "type": "integer",
+          "description": "Maximum seats available for the session (default 400)."
+        },
+        "bookedSeats": {
+          "type": "integer",
+          "description": "Total seats currently reserved for the session."
+        },
+        "isOpen": {
+          "type": "boolean",
+          "description": "Whether registration is currently open for this session."
+        },
+        "lastRegistrationHash": {
+          "type": "string",
+          "description": "Email hash of the most recent atomic registration or empty string for admin updates.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "serviceId",
+        "capacity",
+        "bookedSeats",
+        "isOpen",
+        "lastRegistrationHash",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "Committee Admin User",
+      "description": "Authorized JKI Maranatha committee administrator.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["role", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/registrations/{emailHash}": {
+      "schema": { "$ref": "#/entities/Registration" },
+      "description": "Private PII registration records; create-only for public registrants, full access for verified committee admins."
+    },
+    "/emailLocks/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailLock" },
+      "description": "Non-PII duplicate-email guard keyed by SHA-256 email hash."
+    },
+    "/serviceQuotas/{serviceId}": {
+      "schema": { "$ref": "#/entities/ServiceQuota" },
+      "description": "Aggregate seat quota counters for 'pagi' (08.00 WIB) and 'sore' (17.00 WIB)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Committee admin RBAC registry."
+    }
+  }
+}

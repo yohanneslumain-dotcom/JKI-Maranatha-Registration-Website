@@ -1,0 +1,804 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Circle,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  Lock,
+  LogOut,
+  RefreshCw,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import {
+  auth,
+  clearCachedAccessToken,
+  getCachedAccessToken,
+  signInAdminPortal,
+  signInWithGoogleWorkspace,
+  signOutAdmin,
+} from '../firebase';
+import {
+  ADMIN_BOOTSTRAP_EMAIL,
+  GOOGLE_SHEET_CONFIG,
+  SERVICE_LIST,
+  SERVICES,
+  ServiceId,
+} from '../constants/eventConfig';
+import {
+  deleteRegistrationAndReleaseSeats,
+  subscribeAllRegistrations,
+  toggleRegistrationCheckIn,
+  updateServiceQuotaAdmin,
+} from '../services/registrationService';
+import {
+  readSheetPreview,
+  SheetsAuthError,
+  SheetSyncPreview,
+  syncRegistrationsToGoogleSheet,
+} from '../services/googleSheetsService';
+import {
+  buildRegistrationCsv,
+  RegistrationRecord,
+  ServiceQuotaState,
+} from '../utils/registrationValidation';
+
+interface AdminDashboardProps {
+  quotas: Record<ServiceId, ServiceQuotaState>;
+}
+
+const GoogleSignInButton: React.FC<{
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+}> = ({ label, onClick, disabled }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    className="w-full inline-flex items-center justify-center gap-3 px-5 py-3 text-sm font-medium text-[#1F1F1F] bg-white border border-[#747775] rounded-lg hover:bg-[#F8F9FA] active:bg-[#EFEFEF] transition-colors cursor-pointer disabled:opacity-60"
+  >
+    <svg
+      version="1.1"
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 48 48"
+      className="w-5 h-5 shrink-0"
+      aria-hidden="true"
+    >
+      <path
+        fill="#EA4335"
+        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+      />
+      <path
+        fill="#4285F4"
+        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+      />
+      <path
+        fill="#34A853"
+        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+      />
+      <path fill="none" d="M0 0h48v48H0z" />
+    </svg>
+    <span>{label}</span>
+  </button>
+);
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
+  const [user, setUser] = useState<User | null>(auth.currentUser);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [sheetsToken, setSheetsToken] = useState<string | null>(() => getCachedAccessToken());
+  const [records, setRecords] = useState<RegistrationRecord[]>([]);
+  const [loadingRecords, setLoadingRecords] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [serviceFilter, setServiceFilter] = useState<'all' | ServiceId>('all');
+  const [pendingDelete, setPendingDelete] = useState<RegistrationRecord | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Google Sheets Sync & Preview states
+  const [sheetPreview, setSheetPreview] = useState<SheetSyncPreview | null>(null);
+  const [loadingSheet, setLoadingSheet] = useState(false);
+  const [syncingSheet, setSyncingSheet] = useState(false);
+  const [showSyncConfirm, setShowSyncConfirm] = useState(false);
+  const [sheetStatusMsg, setSheetStatusMsg] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setAuthReady(true);
+      if (!u) {
+        setSheetsToken(null);
+        setSheetPreview(null);
+      } else {
+        setSheetsToken(getCachedAccessToken());
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) {
+      setRecords([]);
+      setPermissionDenied(false);
+      return;
+    }
+
+    setLoadingRecords(true);
+    setPermissionDenied(false);
+    const unsub = subscribeAllRegistrations(
+      (list) => {
+        setRecords(list);
+        setLoadingRecords(false);
+      },
+      () => {
+        setPermissionDenied(true);
+        setLoadingRecords(false);
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user]);
+
+  useEffect(() => {
+    if (!sheetsToken || !user || permissionDenied) return;
+
+    let cancelled = false;
+    setLoadingSheet(true);
+    readSheetPreview(sheetsToken)
+      .then((preview) => {
+        if (!cancelled) {
+          setSheetPreview(preview);
+          setSheetStatusMsg(null);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof SheetsAuthError) {
+          clearCachedAccessToken();
+          setSheetsToken(null);
+        } else {
+          setSheetStatusMsg({
+            type: 'error',
+            text: err instanceof Error ? err.message : 'Gagal membaca metadata Google Sheet.',
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSheet(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sheetsToken, user, permissionDenied]);
+
+  const handleSignIn = async () => {
+    setAuthError(null);
+    setSheetStatusMsg(null);
+    try {
+      await signInAdminPortal();
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.'
+      );
+    }
+  };
+
+  const handleConnectSheets = async () => {
+    setSheetStatusMsg(null);
+    try {
+      const res = await signInWithGoogleWorkspace();
+      if (!res.accessToken) {
+        setSheetStatusMsg({
+          type: 'error',
+          text: 'Izin akses Google Sheets tidak diberikan. Pastikan Anda mencentang izin Google Sheets saat masuk.',
+        });
+        return;
+      }
+      setSheetsToken(res.accessToken);
+    } catch (err) {
+      setSheetStatusMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menghubungkan Google Sheets.',
+      });
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutAdmin();
+    setSheetsToken(null);
+    setSheetPreview(null);
+    setSheetStatusMsg(null);
+  };
+
+  const handleRefreshSheetPreview = async () => {
+    if (!sheetsToken) return;
+    setLoadingSheet(true);
+    setSheetStatusMsg(null);
+    try {
+      const preview = await readSheetPreview(sheetsToken);
+      setSheetPreview(preview);
+    } catch (err) {
+      if (err instanceof SheetsAuthError) {
+        clearCachedAccessToken();
+        setSheetsToken(null);
+        setSheetStatusMsg({
+          type: 'error',
+          text: 'Sesi Google Sheets berakhir. Silakan klik "Sign in with Google" untuk menyambungkan kembali.',
+        });
+      } else {
+        setSheetStatusMsg({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Gagal memuat isi Google Sheet.',
+        });
+      }
+    } finally {
+      setLoadingSheet(false);
+    }
+  };
+
+  const handleConfirmSyncToSheets = async () => {
+    if (!sheetsToken) return;
+    setSyncingSheet(true);
+    setSheetStatusMsg(null);
+    try {
+      const result = await syncRegistrationsToGoogleSheet(sheetsToken, records);
+      const updatedPreview = await readSheetPreview(sheetsToken);
+      setSheetPreview(updatedPreview);
+      setShowSyncConfirm(false);
+      setSheetStatusMsg({
+        type: 'success',
+        text: `Berhasil menyinkronkan ${result.syncedRows} pendaftar ke "${result.meta.title}" (tab ${result.meta.firstSheetTitle}).`,
+      });
+    } catch (err) {
+      setShowSyncConfirm(false);
+      if (err instanceof SheetsAuthError) {
+        clearCachedAccessToken();
+        setSheetsToken(null);
+        setSheetStatusMsg({
+          type: 'error',
+          text: 'Izin akses Google Sheets habis atau tidak mencukupi. Silakan klik "Sign in with Google" kembali.',
+        });
+      } else {
+        setSheetStatusMsg({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Gagal menyinkronkan data ke Google Sheet.',
+        });
+      }
+    } finally {
+      setSyncingSheet(false);
+    }
+  };
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return records.filter((rec) => {
+      if (serviceFilter !== 'all' && rec.serviceId !== serviceFilter) return false;
+      if (!q) return true;
+      return (
+        rec.fullName.toLowerCase().includes(q) ||
+        rec.email.toLowerCase().includes(q) ||
+        rec.phone.toLowerCase().includes(q) ||
+        rec.ticketCode.toLowerCase().includes(q) ||
+        rec.companions.some((c) => c.toLowerCase().includes(q))
+      );
+    });
+  }, [records, searchQuery, serviceFilter]);
+
+  const stats = useMemo(() => {
+    let pagiSeats = 0;
+    let soreSeats = 0;
+    let checkedInSeats = 0;
+    for (const r of records) {
+      if (r.serviceId === 'pagi') pagiSeats += r.seatCount;
+      else soreSeats += r.seatCount;
+      if (r.checkedIn) checkedInSeats += r.seatCount;
+    }
+    return {
+      totalRegistrations: records.length,
+      totalSeats: pagiSeats + soreSeats,
+      pagiSeats,
+      soreSeats,
+      checkedInSeats,
+    };
+  }, [records]);
+
+  const handleExportCsv = () => {
+    const csv = buildRegistrationCsv(filteredRecords);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `pendaftaran-natal-jki-maranatha-${serviceFilter}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleToggleCheckIn = async (rec: RegistrationRecord) => {
+    setBusyId(rec.emailHash);
+    try {
+      await toggleRegistrationCheckIn(rec.emailHash, !rec.checkedIn);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    setBusyId(pendingDelete.emailHash);
+    try {
+      await deleteRegistrationAndReleaseSeats(pendingDelete);
+      setPendingDelete(null);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleSessionOpen = async (serviceId: ServiceId) => {
+    const q = quotas[serviceId];
+    setBusyId(`quota-${serviceId}`);
+    try {
+      await updateServiceQuotaAdmin(serviceId, {
+        isOpen: !q.isOpen,
+        capacity: q.capacity,
+        bookedSeats: q.bookedSeats,
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <section className="max-w-4xl mx-auto px-5 sm:px-8 py-20 text-center text-sm text-[#78716C]">
+        Memeriksa sesi autentikasi panitia...
+      </section>
+    );
+  }
+
+  if (!user) {
+    return (
+      <section className="max-w-lg mx-auto px-5 sm:px-8 py-20">
+        <div className="bg-white border border-[#E6DFD3] rounded-xl p-8 text-center">
+          <div className="w-12 h-12 rounded-full bg-[#F3EFE8] text-[#14362A] inline-flex items-center justify-center mb-4">
+            <Lock className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <h1 className="font-serif text-2xl font-semibold text-[#14362A] mb-2">
+            Portal Panitia Ibadah Natal
+          </h1>
+          <p className="text-sm text-[#57534E] leading-relaxed mb-6">
+            Masuk dengan akun Google panitia yang berwenang untuk melihat daftar jemaat terdaftar, melakukan check-in usher, dan menyinkronkan data ke Google Sheet{' '}
+            <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>.
+          </p>
+          {authError && (
+            <p
+              role="alert"
+              className="text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3 mb-4"
+            >
+              {authError}
+            </p>
+          )}
+          <GoogleSignInButton label="Sign in with Google" onClick={handleSignIn} />
+          <p className="mt-4 text-xs text-[#78716C]">
+            Data jemaat terlindungi dan tidak dapat diakses oleh publik.
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  if (permissionDenied) {
+    return (
+      <section className="max-w-lg mx-auto px-5 sm:px-8 py-20">
+        <div className="bg-white border border-[#E6DFD3] rounded-xl p-8 text-center">
+          <h1 className="font-serif text-2xl font-semibold text-[#991B1B] mb-2">
+            Akses Terbatas Panitia
+          </h1>
+          <p className="text-sm text-[#57534E] leading-relaxed mb-6">
+            Akun <strong className="text-[#1C1917]">{user.email}</strong> tidak terdaftar sebagai panitia pengelola. Silakan masuk menggunakan akun admin utama ({ADMIN_BOOTSTRAP_EMAIL}).
+          </p>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-[#1C1917] bg-white border border-[#D6CEBE] rounded-lg hover:border-[#14362A] cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span>Keluar & Ganti Akun</span>
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="max-w-6xl mx-auto px-5 sm:px-8 py-12">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E6DFD3] mb-8">
+        <div>
+          <p className="text-xs font-medium tracking-[0.14em] text-[#785927] mb-1">
+            Portal Panitia · {user.email}
+          </p>
+          <h1 className="font-serif text-3xl font-semibold text-[#14362A]">
+            Data Pendaftaran Ibadah Natal
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <a
+            href={GOOGLE_SHEET_CONFIG.spreadsheetUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#14362A] bg-white border border-[#D6CEBE] rounded-lg hover:border-[#14362A] transition-colors whitespace-nowrap"
+          >
+            <ExternalLink className="w-4 h-4" aria-hidden="true" />
+            <span>Buka Google Sheet</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredRecords.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" aria-hidden="true" />
+            <span>Unduh CSV ({filteredRecords.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#57534E] bg-white border border-[#D6CEBE] rounded-lg hover:text-[#1C1917] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span>Keluar</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Google Sheets Integration Panel */}
+      <div className="bg-white border border-[#E6DFD3] rounded-xl p-6 mb-8">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-[#14362A]">
+              <FileSpreadsheet className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <h2 className="font-serif text-xl font-semibold">
+                Sinkronisasi Google Sheet · {sheetPreview?.meta.title || GOOGLE_SHEET_CONFIG.spreadsheetTitle}
+              </h2>
+            </div>
+            <p className="text-sm text-[#57534E] leading-relaxed max-w-2xl">
+              Kirim seluruh daftar pendaftar (&ldquo;Who&rsquo;s Registered&rdquo;) beserta nama anggota rombongan dan status check-in langsung ke Google Sheet panitia.
+            </p>
+            {sheetPreview && (
+              <p className="text-xs text-[#78716C] tabular-nums">
+                Tab aktif: <strong className="text-[#1C1917]">{sheetPreview.meta.firstSheetTitle}</strong> ·{' '}
+                Baris tercatat di Sheet saat ini: <strong className="text-[#1C1917]">{sheetPreview.existingRowCount}</strong> pendaftar
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {!sheetsToken ? (
+              <div className="w-full sm:w-auto min-w-[230px]">
+                <GoogleSignInButton
+                  label="Sign in with Google untuk Sheet"
+                  onClick={handleConnectSheets}
+                />
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={loadingSheet || syncingSheet}
+                  onClick={handleRefreshSheetPreview}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#1C1917] bg-white border border-[#D6CEBE] rounded-lg hover:border-[#14362A] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 ${loadingSheet ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Muat Status Sheet</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingSheet || loadingRecords}
+                  onClick={() => setShowSyncConfirm(true)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                  <span>Sinkronkan Semua Data ({records.length})</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {sheetStatusMsg && (
+          <div
+            role="status"
+            className={`mt-4 p-3.5 rounded-lg border text-sm flex items-start gap-2.5 ${
+              sheetStatusMsg.type === 'success'
+                ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#14532D]'
+                : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+            }`}
+          >
+            {sheetStatusMsg.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            )}
+            <span>{sheetStatusMsg.text}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Summary KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+        <div className="bg-white border border-[#E6DFD3] rounded-xl p-5">
+          <p className="text-xs text-[#78716C] mb-1">Total Pendaftar (Email Unik)</p>
+          <p className="font-mono text-2xl font-semibold text-[#14362A] tabular-nums">
+            {stats.totalRegistrations}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E6DFD3] rounded-xl p-5">
+          <p className="text-xs text-[#78716C] mb-1">Total Kursi Terpesan</p>
+          <p className="font-mono text-2xl font-semibold text-[#14362A] tabular-nums">
+            {stats.totalSeats}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E6DFD3] rounded-xl p-5">
+          <p className="text-xs text-[#78716C] mb-1">Sesi Pagi (08.00 WIB)</p>
+          <p className="font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
+            {quotas.pagi.bookedSeats} / {quotas.pagi.capacity}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E6DFD3] rounded-xl p-5">
+          <p className="text-xs text-[#78716C] mb-1">Sesi Sore (17.00 WIB)</p>
+          <p className="font-mono text-2xl font-semibold text-[#1C1917] tabular-nums">
+            {quotas.sore.bookedSeats} / {quotas.sore.capacity}
+          </p>
+        </div>
+      </div>
+
+      {/* Session Open/Close Controls */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+        {SERVICE_LIST.map((srv) => {
+          const q = quotas[srv.id];
+          return (
+            <div
+              key={srv.id}
+              className="bg-[#F3EFE8]/70 border border-[#E6DFD3] rounded-xl p-4 flex items-center justify-between gap-4"
+            >
+              <div>
+                <p className="text-sm font-semibold text-[#1C1917]">{srv.shortLabel}</p>
+                <p className="text-xs text-[#57534E] tabular-nums">
+                  Status: {q.isOpen ? 'Dibuka' : 'Ditutup'} · Terisi {q.bookedSeats}/{q.capacity} kursi
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busyId === `quota-${srv.id}`}
+                onClick={() => handleToggleSessionOpen(srv.id)}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg border bg-white border-[#D6CEBE] text-[#14362A] hover:border-[#14362A] cursor-pointer whitespace-nowrap"
+              >
+                {q.isOpen ? 'Tutup Sesi' : 'Buka Sesi'}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 mb-5">
+        <div className="flex items-center gap-1 p-1 bg-[#ECE7DE] rounded-lg self-start">
+          {(['all', 'pagi', 'sore'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setServiceFilter(tab)}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                serviceFilter === tab
+                  ? 'bg-white text-[#14362A] shadow-xs'
+                  : 'text-[#57534E] hover:text-[#1C1917]'
+              }`}
+            >
+              {tab === 'all' ? 'Semua Sesi' : tab === 'pagi' ? 'Sesi Pagi' : 'Sesi Sore'}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative sm:w-80">
+          <Search
+            className="w-4 h-4 text-[#78716C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Cari nama, email, tiket, atau pendamping..."
+            aria-label="Cari pendaftar"
+            className="w-full pl-10 pr-4 py-2 text-sm bg-white border border-[#D6CEBE] rounded-lg focus:outline-none focus:border-[#14362A]"
+          />
+        </div>
+      </div>
+
+      {/* Registrations Table */}
+      <div className="bg-white border border-[#E6DFD3] rounded-xl overflow-hidden">
+        {loadingRecords ? (
+          <div className="p-10 text-center text-sm text-[#78716C]">Memuat data pendaftar...</div>
+        ) : filteredRecords.length === 0 ? (
+          <div className="p-10 text-center text-sm text-[#78716C]">
+            Belum ada pendaftar yang sesuai dengan filter ini.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[#E6DFD3] bg-[#FAF8F4] text-xs font-semibold text-[#57534E]">
+                  <th className="py-3.5 px-4">Tiket</th>
+                  <th className="py-3.5 px-4">Pendaftar & Kontak</th>
+                  <th className="py-3.5 px-4">Sesi</th>
+                  <th className="py-3.5 px-4 text-right">Kursi</th>
+                  <th className="py-3.5 px-4">Anggota Rombongan</th>
+                  <th className="py-3.5 px-4 text-right">Aksi Usher</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#ECE7DE]">
+                {filteredRecords.map((rec) => (
+                  <tr key={rec.emailHash} className="hover:bg-[#FAF8F4]/60">
+                    <td className="py-3.5 px-4 font-mono text-xs font-semibold text-[#14362A] whitespace-nowrap">
+                      {rec.ticketCode}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <p className="font-semibold text-[#1C1917]">{rec.fullName}</p>
+                      <p className="text-xs text-[#57534E]">
+                        {rec.email} · {rec.phone}
+                      </p>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs font-medium text-[#1C1917] whitespace-nowrap">
+                      {SERVICES[rec.serviceId].shortLabel}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono font-semibold tabular-nums">
+                      {rec.seatCount}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-[#44403C] max-w-xs">
+                      {rec.companions.length > 0 ? rec.companions.join(', ') : '—'}
+                    </td>
+                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyId === rec.emailHash}
+                          onClick={() => handleToggleCheckIn(rec)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                            rec.checkedIn
+                              ? 'bg-[#14362A] text-white border-[#14362A]'
+                              : 'bg-white text-[#1C1917] border-[#D6CEBE] hover:border-[#14362A]'
+                          }`}
+                        >
+                          {rec.checkedIn ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <Circle className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>{rec.checkedIn ? 'Hadir' : 'Check-In'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyId === rec.emailHash}
+                          onClick={() => setPendingDelete(rec)}
+                          aria-label={`Hapus pendaftaran ${rec.fullName}`}
+                          className="p-1.5 rounded-lg border border-[#E6DFD3] text-[#78716C] hover:text-[#991B1B] hover:border-[#FECACA] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Google Sheets Overwrite Confirmation Modal (Mandatory explicit user confirmation) */}
+      {showSyncConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sync-modal-title"
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-[#E6DFD3] rounded-xl max-w-md w-full p-6">
+            <h2
+              id="sync-modal-title"
+              className="font-serif text-xl font-semibold text-[#14362A] mb-2"
+            >
+              Perbarui Google Sheet?
+            </h2>
+            <p className="text-sm text-[#57534E] leading-relaxed mb-6">
+              Tindakan ini akan memperbarui seluruh isi tab{' '}
+              <strong className="text-[#1C1917]">
+                {sheetPreview?.meta.firstSheetTitle || 'pertama'}
+              </strong>{' '}
+              pada Google Sheet{' '}
+              <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>{' '}
+              dengan <strong className="text-[#1C1917]">{records.length} data pendaftar</strong>{' '}
+              terbaru dari database. Data lama di tab tersebut akan digantikan.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={syncingSheet}
+                onClick={() => setShowSyncConfirm(false)}
+                className="px-4 py-2 text-sm font-medium text-[#57534E] bg-white border border-[#D6CEBE] rounded-lg hover:text-[#1C1917] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={syncingSheet}
+                onClick={handleConfirmSyncToSheets}
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] cursor-pointer disabled:opacity-60"
+              >
+                {syncingSheet ? 'Menyinkronkan...' : 'Konfirmasi & Sinkronkan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {pendingDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-modal-title"
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-[#E6DFD3] rounded-xl max-w-md w-full p-6">
+            <h2
+              id="delete-modal-title"
+              className="font-serif text-xl font-semibold text-[#1C1917] mb-2"
+            >
+              Hapus Data Pendaftaran?
+            </h2>
+            <p className="text-sm text-[#57534E] leading-relaxed mb-6">
+              Data milik <strong className="text-[#1C1917]">{pendingDelete.fullName}</strong> ({pendingDelete.email}) akan dihapus, {pendingDelete.seatCount} kursi akan dikembalikan ke kuota sesi, dan alamat email ini dapat mendaftar ulang.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="px-4 py-2 text-sm font-medium text-[#57534E] bg-white border border-[#D6CEBE] rounded-lg hover:text-[#1C1917] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={busyId === pendingDelete.emailHash}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#991B1B] rounded-lg hover:bg-[#7F1D1D] cursor-pointer disabled:opacity-60"
+              >
+                Ya, Hapus Data
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

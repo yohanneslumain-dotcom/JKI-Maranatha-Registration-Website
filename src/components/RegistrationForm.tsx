@@ -1,0 +1,642 @@
+import React, { useState } from 'react';
+import { AlertCircle, Check, Loader2, Plus, Trash2, Users } from 'lucide-react';
+import { EVENT_INFO, SERVICE_LIST, SERVICES, ServiceId } from '../constants/eventConfig';
+import {
+  calculateQuotaSummary,
+  EMAIL_REGEX,
+  RegistrationRecord,
+  resizeCompanionsList,
+  ServiceQuotaState,
+  validateRegistrationInput,
+  ValidationErrors,
+} from '../utils/registrationValidation';
+import {
+  checkEmailRegistered,
+  DuplicateEmailError,
+  QuotaFullError,
+  submitChristmasRegistration,
+} from '../services/registrationService';
+
+interface RegistrationFormProps {
+  quotas: Record<ServiceId, ServiceQuotaState>;
+  selectedServiceId: ServiceId | '';
+  onServiceChange: (serviceId: ServiceId) => void;
+  onSuccess: (record: RegistrationRecord) => void;
+}
+
+const SEAT_OPTIONS = [1, 2, 3, 4, 5] as const;
+
+export const RegistrationForm: React.FC<RegistrationFormProps> = ({
+  quotas,
+  selectedServiceId,
+  onServiceChange,
+  onSuccess,
+}) => {
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [seatCount, setSeatCount] = useState<number>(1);
+  const [companions, setCompanions] = useState<string[]>([]);
+  const [errors, setErrors] = useState<ValidationErrors>({});
+  const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
+  const [checkingEmail, setCheckingEmail] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSeatCountChange = (nextSeats: number) => {
+    setSeatCount(nextSeats);
+    setCompanions((prev) => resizeCompanionsList(prev, nextSeats));
+    setErrors((prev) => ({
+      ...prev,
+      seatCount: undefined,
+      companions: undefined,
+      general: undefined,
+    }));
+  };
+
+  const handleCompanionChange = (index: number, value: string) => {
+    setCompanions((prev) => {
+      const next = [...prev];
+      next[index] = value;
+      return next;
+    });
+    if (errors.companions?.[index]) {
+      setErrors((prev) => {
+        const nextComp = { ...(prev.companions || {}) };
+        delete nextComp[index];
+        return {
+          ...prev,
+          companions: Object.keys(nextComp).length > 0 ? nextComp : undefined,
+        };
+      });
+    }
+  };
+
+  const handleRemoveCompanionRow = (index: number) => {
+    if (seatCount <= 1) return;
+    const nextCompanions = companions.filter((_, i) => i !== index);
+    setCompanions(nextCompanions);
+    setSeatCount(1 + nextCompanions.length);
+    setErrors((prev) => ({ ...prev, companions: undefined }));
+  };
+
+  const handleAddCompanionRow = () => {
+    if (seatCount >= EVENT_INFO.maxSeatsPerRegistration) return;
+    const nextSeats = seatCount + 1;
+    setSeatCount(nextSeats);
+    setCompanions((prev) => [...prev, '']);
+  };
+
+  const handleEmailBlur = async () => {
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !EMAIL_REGEX.test(trimmed)) {
+      setDuplicateNotice(null);
+      return;
+    }
+    setCheckingEmail(true);
+    try {
+      const res = await checkEmailRegistered(trimmed);
+      if (res.exists) {
+        const sessionText = res.serviceId ? ` pada ${SERVICES[res.serviceId].shortLabel}` : '';
+        const msg = `Alamat email ${trimmed} sudah terdaftar sebelumnya${sessionText}. Setiap email hanya dapat digunakan untuk 1 kali pendaftaran.`;
+        setDuplicateNotice(msg);
+        setErrors((prev) => ({ ...prev, email: msg }));
+      } else {
+        setDuplicateNotice(null);
+        setErrors((prev) => (prev.email === duplicateNotice ? { ...prev, email: undefined } : prev));
+      }
+    } catch {
+      // Non-blocking on blur; atomic transaction on submit still enforces uniqueness
+    } finally {
+      setCheckingEmail(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrors({});
+
+    const validation = validateRegistrationInput(
+      {
+        fullName,
+        email,
+        phone,
+        serviceId: selectedServiceId,
+        seatCount,
+        companions,
+      },
+      quotas
+    );
+
+    if (!validation.valid || !validation.sanitized) {
+      setErrors(validation.errors);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const record = await submitChristmasRegistration(validation.sanitized);
+      setDuplicateNotice(null);
+      onSuccess(record);
+    } catch (err) {
+      if (err instanceof DuplicateEmailError) {
+        const sessionInfo = err.registeredServiceId
+          ? ` (${SERVICES[err.registeredServiceId].shortLabel})`
+          : '';
+        const msg = `Alamat email ${validation.sanitized.email} sudah terdaftar sebelumnya${sessionInfo} dan tidak dapat mendaftar lagi.`;
+        setDuplicateNotice(msg);
+        setErrors({ email: msg, general: msg });
+      } else if (err instanceof QuotaFullError) {
+        setErrors({ serviceId: err.message, general: err.message });
+      } else {
+        setErrors({
+          general:
+            'Gagal menyimpan pendaftaran. Mohon periksa koneksi internet Anda atau coba beberapa saat lagi.',
+        });
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const selectedServiceInfo = selectedServiceId ? SERVICES[selectedServiceId] : null;
+
+  return (
+    <section id="pendaftaran" className="scroll-mt-16 py-16 lg:py-20 border-b border-[#E6DFD3]">
+      <div className="max-w-6xl mx-auto px-5 sm:px-8">
+        <div className="max-w-2xl mb-10">
+          <p className="text-xs font-medium tracking-[0.14em] text-[#785927] mb-2">
+            Formulir Pendaftaran Resmi
+          </p>
+          <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-[#14362A] mb-3">
+            Daftarkan Kehadiran Anda
+          </h2>
+          <p className="text-sm sm:text-base text-[#57534E] leading-relaxed">
+            Lengkapi ketiga langkah di bawah ini untuk menerima bukti pendaftaran (e-tiket) secara langsung. Setiap email hanya berlaku untuk 1 kali pendaftaran pada 1 sesi ibadah.
+          </p>
+        </div>
+
+        <form onSubmit={handleSubmit} noValidate className="space-y-6">
+          {/* Global error alert */}
+          {errors.general && (
+            <div
+              role="alert"
+              data-testid="form-error-banner"
+              className="flex items-start gap-3 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-sm"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-semibold mb-0.5">Pendaftaran Tidak Dapat Diproses</p>
+                <p>{errors.general}</p>
+              </div>
+            </div>
+          )}
+
+          {/* 3-Column Card Layout: Left (Data Pendaftar), Middle (Pilih 1 Sesi), Right (Kursi & Pendamping) */}
+          <div
+            data-testid="registration-cards-grid"
+            className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch"
+          >
+            {/* Card 1 (Left): Data Pendaftar Utama */}
+            <fieldset
+              data-testid="card-registrant-data"
+              className="bg-white border border-[#E6DFD3] rounded-xl p-6 flex flex-col gap-5"
+            >
+              <legend className="sr-only">01. Data Pendaftar Utama</legend>
+              <div className="pb-3 border-b border-[#ECE7DE] lg:min-h-[4.25rem] flex flex-col justify-end">
+                <p className="text-xs font-medium text-[#78716C] mb-1">
+                  Langkah 01 · Wajib diisi
+                </p>
+                <h3 className="font-serif text-lg font-semibold text-[#14362A] leading-snug">
+                  Data Pendaftar Utama
+                </h3>
+              </div>
+
+              <div className="space-y-4 flex-1">
+                <div>
+                  <label
+                    htmlFor="reg-full-name"
+                    className="block text-sm font-semibold text-[#1C1917] mb-1.5"
+                  >
+                    Nama Lengkap <span className="text-[#991B1B]">*</span>
+                  </label>
+                  <input
+                    id="reg-full-name"
+                    name="fullName"
+                    type="text"
+                    required
+                    maxLength={120}
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(e) => {
+                      setFullName(e.target.value);
+                      if (errors.fullName) setErrors((prev) => ({ ...prev, fullName: undefined }));
+                    }}
+                    placeholder="Contoh: Yohanes Pratama"
+                    aria-invalid={Boolean(errors.fullName)}
+                    className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
+                      errors.fullName
+                        ? 'border-[#DC2626] bg-[#FEF2F2]/40'
+                        : 'border-[#D6CEBE] focus:border-[#14362A]'
+                    }`}
+                  />
+                  {errors.fullName && (
+                    <p className="mt-1.5 text-xs font-medium text-[#991B1B] flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{errors.fullName}</span>
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="reg-email"
+                    className="block text-sm font-semibold text-[#1C1917] mb-1.5"
+                  >
+                    Alamat Email <span className="text-[#991B1B]">*</span>
+                  </label>
+                  <input
+                    id="reg-email"
+                    name="email"
+                    type="email"
+                    required
+                    maxLength={150}
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setDuplicateNotice(null);
+                      if (errors.email) setErrors((prev) => ({ ...prev, email: undefined, general: undefined }));
+                    }}
+                    onBlur={handleEmailBlur}
+                    placeholder="nama@email.com"
+                    aria-invalid={Boolean(errors.email)}
+                    className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
+                      errors.email
+                        ? 'border-[#DC2626] bg-[#FEF2F2]/40'
+                        : 'border-[#D6CEBE] focus:border-[#14362A]'
+                    }`}
+                  />
+                  {checkingEmail ? (
+                    <p className="mt-1.5 text-xs text-[#78716C]">Memeriksa ketersediaan email...</p>
+                  ) : errors.email ? (
+                    <p
+                      role="alert"
+                      data-testid="email-error"
+                      className="mt-1.5 text-xs font-medium text-[#991B1B] flex items-start gap-1.5"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{errors.email}</span>
+                    </p>
+                  ) : (
+                    <p className="mt-1.5 text-xs text-[#78716C]">
+                      1 email hanya dapat mendaftar 1 kali.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="reg-phone"
+                    className="block text-sm font-semibold text-[#1C1917] mb-1.5"
+                  >
+                    Nomor WhatsApp / HP <span className="text-[#991B1B]">*</span>
+                  </label>
+                  <input
+                    id="reg-phone"
+                    name="phone"
+                    type="tel"
+                    required
+                    maxLength={20}
+                    autoComplete="tel"
+                    value={phone}
+                    onChange={(e) => {
+                      setPhone(e.target.value);
+                      if (errors.phone) setErrors((prev) => ({ ...prev, phone: undefined }));
+                    }}
+                    placeholder="081234567890"
+                    aria-invalid={Boolean(errors.phone)}
+                    className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
+                      errors.phone
+                        ? 'border-[#DC2626] bg-[#FEF2F2]/40'
+                        : 'border-[#D6CEBE] focus:border-[#14362A]'
+                    }`}
+                  />
+                  {errors.phone ? (
+                    <p className="mt-1.5 text-xs font-medium text-[#991B1B] flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{errors.phone}</span>
+                    </p>
+                  ) : (
+                    <p className="mt-1.5 text-xs text-[#78716C]">
+                      Nomor aktif untuk keperluan konfirmasi panitia.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </fieldset>
+
+            {/* Card 2 (Middle): Pilih 1 Sesi Ibadah */}
+            <fieldset
+              data-testid="card-service-selection"
+              className="bg-white border border-[#E6DFD3] rounded-xl p-6 flex flex-col gap-5"
+            >
+              <legend className="sr-only">02. Pilih 1 Sesi Ibadah</legend>
+              <div className="pb-3 border-b border-[#ECE7DE] lg:min-h-[4.25rem] flex flex-col justify-end">
+                <p className="text-xs font-medium text-[#78716C] mb-1">
+                  Langkah 02 · Pilih 1 sesi
+                </p>
+                <h3 className="font-serif text-lg font-semibold text-[#14362A] leading-snug">
+                  Pilih 1 Sesi Ibadah
+                </h3>
+              </div>
+
+              <div
+                className="flex flex-col gap-3.5 flex-1"
+                role="radiogroup"
+                aria-label="Pilihan Sesi Ibadah Natal"
+              >
+                {SERVICE_LIST.map((service) => {
+                  const quota = quotas[service.id];
+                  const { remaining, isFull, isAvailable } = calculateQuotaSummary(quota);
+                  const checked = selectedServiceId === service.id;
+
+                  return (
+                    <label
+                      key={service.id}
+                      className={`relative block rounded-lg border p-4 transition-all ${
+                        !isAvailable
+                          ? 'opacity-60 cursor-not-allowed bg-[#F5F5F4] border-[#E7E5E4]'
+                          : checked
+                            ? 'border-[#14362A] bg-[#14362A]/[0.04] ring-1 ring-[#14362A] cursor-pointer'
+                            : 'border-[#D6CEBE] bg-white hover:border-[#14362A]/60 cursor-pointer'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="serviceId"
+                        value={service.id}
+                        checked={checked}
+                        disabled={!isAvailable}
+                        onChange={() => {
+                          onServiceChange(service.id);
+                          if (errors.serviceId) {
+                            setErrors((prev) => ({ ...prev, serviceId: undefined }));
+                          }
+                        }}
+                        className="sr-only"
+                      />
+
+                      <div className="flex items-start justify-between gap-3 mb-1.5">
+                        <div>
+                          <span className="block text-xs font-medium text-[#78716C]">
+                            {service.code} · {EVENT_INFO.dateDisplay}
+                          </span>
+                          <span className="block font-serif text-lg font-semibold text-[#1C1917] mt-0.5">
+                            {service.id === 'pagi' ? 'Pagi (08.00 WIB)' : 'Sore (17.00 WIB)'}
+                          </span>
+                        </div>
+                        <span
+                          aria-hidden="true"
+                          className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
+                            checked
+                              ? 'bg-[#14362A] border-[#14362A] text-white'
+                              : 'border-[#A8A29E] bg-white'
+                          }`}
+                        >
+                          {checked && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-[#57534E] tabular-nums">
+                        {!quota.isOpen
+                          ? 'Pendaftaran ditutup'
+                          : isFull
+                            ? 'Kuota 400 kursi penuh'
+                            : `Tersedia ${remaining} dari ${quota.capacity} kursi`}
+                      </p>
+                    </label>
+                  );
+                })}
+
+                {errors.serviceId && (
+                  <p role="alert" className="text-xs font-medium text-[#991B1B] flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{errors.serviceId}</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-4 border-t border-[#ECE7DE] text-xs text-[#57534E] leading-relaxed">
+                {selectedServiceInfo ? (
+                  <p>
+                    Sesi dipilih: <strong className="text-[#14362A]">{selectedServiceInfo.shortLabel}</strong> · {selectedServiceInfo.doorsOpenLabel}.
+                  </p>
+                ) : (
+                  <p>Setiap jemaat hanya diperkenankan memilih satu sesi ibadah (Pagi atau Sore).</p>
+                )}
+              </div>
+            </fieldset>
+
+            {/* Card 3 (Right): Jumlah Kursi & Anggota Rombongan */}
+            <fieldset
+              data-testid="card-seats-companions"
+              className="bg-white border border-[#E6DFD3] rounded-xl p-6 flex flex-col gap-5"
+            >
+              <legend className="sr-only">03. Jumlah Kursi & Anggota Rombongan</legend>
+              <div className="pb-3 border-b border-[#ECE7DE] lg:min-h-[4.25rem] flex flex-col justify-end">
+                <p className="text-xs font-medium text-[#78716C] mb-1 tabular-nums">
+                  Langkah 03 · Maks. 5 kursi / email
+                </p>
+                <h3 className="font-serif text-lg font-semibold text-[#14362A] leading-snug">
+                  Jumlah Kursi &amp; Anggota Rombongan
+                </h3>
+              </div>
+
+              <div className="space-y-4 flex-1">
+                <div>
+                  <p className="text-sm font-semibold text-[#1C1917] mb-1">
+                    Total kursi dipesan (termasuk Anda) <span className="text-[#991B1B]">*</span>
+                  </p>
+                  <p className="text-xs text-[#78716C] mb-3 leading-relaxed">
+                    Anak usia &gt; 2 tahun terhitung 1 kursi. Jika bersama orang lain, isi nama lengkap setiap pendamping.
+                  </p>
+
+                  <div
+                    role="radiogroup"
+                    aria-label="Jumlah Kursi yang Dipesan"
+                    className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+                  >
+                    {SEAT_OPTIONS.map((count) => {
+                      const active = seatCount === count;
+                      return (
+                        <button
+                          key={count}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => handleSeatCountChange(count)}
+                          className={`px-2.5 py-2.5 rounded-lg border text-center transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14362A] ${
+                            active
+                              ? 'bg-[#14362A] text-white border-[#14362A]'
+                              : 'bg-white text-[#1C1917] border-[#D6CEBE] hover:border-[#14362A]'
+                          }`}
+                        >
+                          <span className="block font-mono text-sm font-semibold tabular-nums">
+                            {count} Kursi
+                          </span>
+                          <span
+                            className={`block text-[11px] mt-0.5 ${
+                              active ? 'text-[#E7E5E4]' : 'text-[#78716C]'
+                            }`}
+                          >
+                            {count === 1 ? 'Sendiri' : `+${count - 1} orang`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {errors.seatCount && (
+                    <p role="alert" className="mt-2 text-xs font-medium text-[#991B1B] flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{errors.seatCount}</span>
+                    </p>
+                  )}
+                </div>
+
+                {/* Dynamic Companion Name Inputs */}
+                {seatCount === 1 ? (
+                  <div className="pt-4 border-t border-[#ECE7DE] text-xs text-[#57534E] leading-relaxed">
+                    Anda mendaftar untuk <strong className="text-[#1C1917]">1 kursi (datang sendiri)</strong>. Tidak perlu mengisi nama anggota rombongan.
+                  </div>
+                ) : (
+                  <div
+                    data-testid="companions-section"
+                    className="pt-4 border-t border-[#ECE7DE] space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 text-[#14362A]">
+                        <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <h4 className="text-xs font-semibold">
+                          Anggota Rombongan ({seatCount - 1} orang)
+                        </h4>
+                      </div>
+                      <span className="text-[11px] font-medium text-[#57534E] tabular-nums">
+                        Total {seatCount} kursi
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-[#57534E] leading-relaxed">
+                      Tuliskan nama lengkap pendamping (tidak perlu menuliskan ulang nama Anda sendiri).
+                    </p>
+
+                    <div className="space-y-2.5">
+                      {companions.map((compName, idx) => {
+                        const compError = errors.companions?.[idx];
+                        return (
+                          <div key={idx}>
+                            <label
+                              htmlFor={`companion-name-${idx}`}
+                              className="block text-xs font-semibold text-[#44403C] mb-1"
+                            >
+                              Nama Lengkap Pendamping {idx + 1} <span className="text-[#991B1B]">*</span>
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                id={`companion-name-${idx}`}
+                                type="text"
+                                required
+                                maxLength={120}
+                                value={compName}
+                                onChange={(e) => handleCompanionChange(idx, e.target.value)}
+                                placeholder={`Pendamping ke-${idx + 1}`}
+                                aria-invalid={Boolean(compError)}
+                                className={`flex-1 min-w-0 px-3 py-2 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
+                                  compError
+                                    ? 'border-[#DC2626] bg-[#FEF2F2]/40'
+                                    : 'border-[#D6CEBE] focus:border-[#14362A]'
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCompanionRow(idx)}
+                                aria-label={`Hapus Pendamping ${idx + 1}`}
+                                className="p-2 rounded-lg border border-[#E6DFD3] bg-white text-[#78716C] hover:text-[#991B1B] hover:border-[#FECACA] transition-colors cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                            </div>
+                            {compError && (
+                              <p
+                                role="alert"
+                                className="mt-1 text-xs font-medium text-[#991B1B] flex items-center gap-1.5"
+                              >
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>{compError}</span>
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {seatCount < EVENT_INFO.maxSeatsPerRegistration && (
+                      <button
+                        type="button"
+                        onClick={handleAddCompanionRow}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#14362A] hover:underline underline-offset-4 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Tambah 1 pendamping lagi (maks. 5 kursi)</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </fieldset>
+          </div>
+
+          {/* Inline Duplicate Notice near Submit */}
+          {duplicateNotice && !errors.general && (
+            <div
+              role="alert"
+              data-testid="duplicate-submit-notice"
+              className="flex items-start gap-3 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-sm"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+              <p>{duplicateNotice}</p>
+            </div>
+          )}
+
+          {/* Submit Footer Bar */}
+          <div className="bg-white border border-[#E6DFD3] rounded-xl px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-[#1C1917] tabular-nums">
+                Ringkasan:{' '}
+                {selectedServiceInfo ? selectedServiceInfo.shortLabel : 'Belum memilih sesi'} ·{' '}
+                {seatCount} kursi
+              </p>
+              <p className="text-xs text-[#78716C] leading-relaxed">
+                Dengan mendaftar, Anda bersedia hadir 15 menit sebelum ibadah dimulai bersama seluruh anggota rombongan.
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={submitting || Boolean(duplicateNotice)}
+              className="inline-flex items-center justify-center gap-2 px-7 py-3.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7F1D1D]"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  <span>Memproses Pendaftaran...</span>
+                </>
+              ) : (
+                <span>Daftar Ibadah Natal</span>
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+  );
+};

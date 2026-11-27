@@ -1,0 +1,201 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildGoogleSheetValues,
+  buildRegistrationCsv,
+  calculateQuotaSummary,
+  EMAIL_HASH_REGEX,
+  formatSheetRange,
+  generateTicketCode,
+  hashEmailSha256,
+  normalizeEmail,
+  resizeCompanionsList,
+  ServiceQuotaState,
+  TICKET_CODE_REGEX,
+  validateRegistrationInput,
+} from './registrationValidation';
+
+const defaultQuotas: Record<'pagi' | 'sore', ServiceQuotaState> = {
+  pagi: { serviceId: 'pagi', capacity: 400, bookedSeats: 120, isOpen: true },
+  sore: { serviceId: 'sore', capacity: 400, bookedSeats: 398, isOpen: true },
+};
+
+test('normalizeEmail & hashEmailSha256 produce identical 64-char hex hash regardless of case or whitespace', async () => {
+  assert.equal(normalizeEmail('  Yohanes.Test@Gmail.COM  '), 'yohanes.test@gmail.com');
+  const h1 = await hashEmailSha256('Yohanes.Test@Gmail.COM');
+  const h2 = await hashEmailSha256('  yohanes.test@gmail.com ');
+  assert.equal(h1, h2);
+  assert.match(h1, EMAIL_HASH_REGEX);
+});
+
+test('generateTicketCode matches Firestore security rule regex', () => {
+  for (let i = 0; i < 20; i += 1) {
+    const code = generateTicketCode();
+    assert.match(code, TICKET_CODE_REGEX);
+  }
+});
+
+test('solo registration (1 seat) succeeds with empty companions array', () => {
+  const res = validateRegistrationInput(
+    {
+      fullName: 'Budi Santoso',
+      email: 'budi@example.com',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 1,
+      companions: ['Ignored if 1 seat'],
+    },
+    defaultQuotas
+  );
+  assert.equal(res.valid, true);
+  assert.deepEqual(res.sanitized?.companions, []);
+  assert.equal(res.sanitized?.serviceId, 'pagi');
+});
+
+test('group registration (3 seats) fails when companion names are missing or dashes', () => {
+  const resMissing = validateRegistrationInput(
+    {
+      fullName: 'Ani Wijaya',
+      email: 'ani@example.com',
+      phone: '081299988877',
+      serviceId: 'pagi',
+      seatCount: 3,
+      companions: ['Budi Wijaya', ''],
+    },
+    defaultQuotas
+  );
+  assert.equal(resMissing.valid, false);
+  assert.ok(resMissing.errors.companions?.[1]);
+
+  const resDash = validateRegistrationInput(
+    {
+      fullName: 'Ani Wijaya',
+      email: 'ani@example.com',
+      phone: '081299988877',
+      serviceId: 'pagi',
+      seatCount: 2,
+      companions: ['-'],
+    },
+    defaultQuotas
+  );
+  assert.equal(resDash.valid, false);
+  assert.ok(resDash.errors.companions?.[0]);
+});
+
+test('group registration (3 seats) succeeds when both companion names are provided', () => {
+  const res = validateRegistrationInput(
+    {
+      fullName: 'Ani Wijaya',
+      email: 'ani@example.com',
+      phone: '081299988877',
+      serviceId: 'pagi',
+      seatCount: 3,
+      companions: ['Budi Wijaya', 'Clara Wijaya'],
+    },
+    defaultQuotas
+  );
+  assert.equal(res.valid, true);
+  assert.deepEqual(res.sanitized?.companions, ['Budi Wijaya', 'Clara Wijaya']);
+});
+
+test('rejects registration when no service is selected or seatCount exceeds remaining quota', () => {
+  const noService = validateRegistrationInput(
+    {
+      fullName: 'Daniel',
+      email: 'daniel@example.com',
+      phone: '08123456789',
+      serviceId: '',
+      seatCount: 1,
+      companions: [],
+    },
+    defaultQuotas
+  );
+  assert.equal(noService.valid, false);
+  assert.ok(noService.errors.serviceId);
+
+  // Sore only has 2 seats remaining (398 / 400)
+  const overQuota = validateRegistrationInput(
+    {
+      fullName: 'Daniel',
+      email: 'daniel@example.com',
+      phone: '08123456789',
+      serviceId: 'sore',
+      seatCount: 3,
+      companions: ['Maria', 'Lukas'],
+    },
+    defaultQuotas
+  );
+  assert.equal(overQuota.valid, false);
+  assert.ok(overQuota.errors.seatCount);
+});
+
+test('resizeCompanionsList keeps existing names and clamps between 0 and 4', () => {
+  assert.deepEqual(resizeCompanionsList(['A', 'B'], 1), []);
+  assert.deepEqual(resizeCompanionsList(['A'], 3), ['A', '']);
+  assert.deepEqual(resizeCompanionsList(['A', 'B', 'C', 'D'], 2), ['A']);
+  assert.equal(resizeCompanionsList([], 5).length, 4);
+});
+
+test('calculateQuotaSummary detects full and closed states accurately', () => {
+  const full = calculateQuotaSummary({ serviceId: 'pagi', capacity: 400, bookedSeats: 400, isOpen: true });
+  assert.equal(full.remaining, 0);
+  assert.equal(full.isFull, true);
+  assert.equal(full.isAvailable, false);
+  assert.equal(full.percentUsed, 100);
+});
+
+test('buildRegistrationCsv formats companion lists and escapes commas cleanly', () => {
+  const csv = buildRegistrationCsv([
+    {
+      emailHash: 'a'.repeat(64),
+      email: 'keluarga@example.com',
+      fullName: 'Santoso, Budi',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 3,
+      companions: ['Ani Santoso', 'Cinta Santoso'],
+      ticketCode: 'MRN-ABC234',
+      checkedIn: false,
+      createdAtMs: 1766800000000,
+    },
+  ]);
+  assert.ok(csv.includes('"Santoso, Budi"'));
+  assert.ok(csv.includes('Ani Santoso; Cinta Santoso'));
+  assert.ok(csv.includes('MRN-ABC234'));
+});
+
+test('formatSheetRange escapes single quotes in dynamic sheet tab titles', () => {
+  assert.equal(formatSheetRange('Sheet1', 'A1:J100'), "'Sheet1'!A1:J100");
+  assert.equal(formatSheetRange("Data Natal '26", 'A1'), "'Data Natal ''26'!A1");
+});
+
+test('buildGoogleSheetValues produces header + numbered registrant rows with companions and leading-zero phone', () => {
+  const values = buildGoogleSheetValues([
+    {
+      emailHash: 'b'.repeat(64),
+      email: 'yohanes@example.com',
+      fullName: 'Yohanes Lumain',
+      phone: '081234567890',
+      serviceId: 'sore',
+      seatCount: 2,
+      companions: ['Maria Lumain'],
+      ticketCode: 'MRN-XYZ789',
+      checkedIn: true,
+      createdAtMs: 1766800000000,
+    },
+  ]);
+
+  assert.equal(values.length, 2);
+  assert.equal(values[0][0], 'No.');
+  assert.equal(values[0][4], 'Alamat Email');
+  assert.equal(values[0][8], 'Nama Anggota Rombongan');
+  assert.equal(values[1][0], 1);
+  assert.equal(values[1][1], 'MRN-XYZ789');
+  assert.equal(values[1][3], 'Yohanes Lumain');
+  assert.equal(values[1][5], "'081234567890");
+  assert.equal(values[1][6], 'Sesi 2 (Sore - 17.00 WIB)');
+  assert.equal(values[1][7], 2);
+  assert.equal(values[1][8], 'Maria Lumain');
+  assert.equal(values[1][9], 'Sudah Hadir');
+});
+

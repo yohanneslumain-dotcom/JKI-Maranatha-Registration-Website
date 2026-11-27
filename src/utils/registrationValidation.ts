@@ -1,0 +1,302 @@
+import { EVENT_INFO, ServiceId } from '../constants/eventConfig';
+
+export interface ServiceQuotaState {
+  serviceId: ServiceId;
+  capacity: number;
+  bookedSeats: number;
+  isOpen: boolean;
+}
+
+export interface RegistrationFormInput {
+  fullName: string;
+  email: string;
+  phone: string;
+  serviceId: ServiceId | '';
+  seatCount: number;
+  companions: string[];
+}
+
+export interface SanitizedRegistrationPayload {
+  fullName: string;
+  email: string;
+  phone: string;
+  serviceId: ServiceId;
+  seatCount: number;
+  companions: string[];
+}
+
+export interface ValidationErrors {
+  fullName?: string;
+  email?: string;
+  phone?: string;
+  serviceId?: string;
+  seatCount?: string;
+  companions?: Record<number, string>;
+  general?: string;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  errors: ValidationErrors;
+  sanitized?: SanitizedRegistrationPayload;
+}
+
+export interface RegistrationRecord {
+  emailHash: string;
+  email: string;
+  fullName: string;
+  phone: string;
+  serviceId: ServiceId;
+  seatCount: number;
+  companions: string[];
+  ticketCode: string;
+  checkedIn: boolean;
+  createdAtMs: number;
+}
+
+// Verbatim patterns synchronized with firebase-blueprint.json & firestore.rules
+export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const PHONE_REGEX = /^[0-9+\-\s]{8,20}$/;
+export const TICKET_CODE_REGEX = /^MRN-[A-Z0-9]{6}$/;
+export const EMAIL_HASH_REGEX = /^[a-f0-9]{64}$/;
+
+export function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export async function hashEmailSha256(email: string): Promise<string> {
+  const normalized = normalizeEmail(email);
+  const encoded = new TextEncoder().encode(normalized);
+  const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+const TICKET_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateTicketCode(): string {
+  const bytes = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(bytes);
+  let suffix = '';
+  for (let i = 0; i < 6; i += 1) {
+    suffix += TICKET_ALPHABET[bytes[i] % TICKET_ALPHABET.length];
+  }
+  return `MRN-${suffix}`;
+}
+
+export function calculateQuotaSummary(quota: ServiceQuotaState): {
+  remaining: number;
+  percentUsed: number;
+  isFull: boolean;
+  isAvailable: boolean;
+} {
+  const capacity = Math.max(1, quota.capacity);
+  const booked = Math.max(0, Math.min(quota.bookedSeats, capacity));
+  const remaining = Math.max(0, capacity - booked);
+  const percentUsed = Math.min(100, Math.round((booked / capacity) * 100));
+  const isFull = remaining === 0;
+  const isAvailable = quota.isOpen && !isFull;
+  return { remaining, percentUsed, isFull, isAvailable };
+}
+
+export function resizeCompanionsList(current: string[], newSeatCount: number): string[] {
+  const requiredCompanions = Math.max(0, Math.min(EVENT_INFO.maxSeatsPerRegistration - 1, newSeatCount - 1));
+  if (requiredCompanions === 0) {
+    return [];
+  }
+  const next = current.slice(0, requiredCompanions);
+  while (next.length < requiredCompanions) {
+    next.push('');
+  }
+  return next;
+}
+
+export function validateRegistrationInput(
+  input: RegistrationFormInput,
+  quotas: Record<ServiceId, ServiceQuotaState>
+): ValidationResult {
+  const errors: ValidationErrors = {};
+
+  const fullName = input.fullName.trim();
+  const email = normalizeEmail(input.email);
+  const phone = input.phone.trim();
+  const seatCount = Number(input.seatCount);
+
+  if (fullName.length < 2) {
+    errors.fullName = 'Nama lengkap wajib diisi (minimal 2 karakter).';
+  } else if (fullName.length > 120) {
+    errors.fullName = 'Nama lengkap maksimal 120 karakter.';
+  }
+
+  if (!email) {
+    errors.email = 'Alamat email wajib diisi.';
+  } else if (email.length < 5 || email.length > 150 || !EMAIL_REGEX.test(email)) {
+    errors.email = 'Format alamat email tidak valid. Contoh: nama@email.com';
+  }
+
+  if (!phone) {
+    errors.phone = 'Nomor WhatsApp / HP wajib diisi.';
+  } else if (!PHONE_REGEX.test(phone)) {
+    errors.phone = 'Masukkan nomor WhatsApp yang valid (8–20 digit angka).';
+  }
+
+  if (input.serviceId !== 'pagi' && input.serviceId !== 'sore') {
+    errors.serviceId = 'Silakan pilih 1 sesi ibadah Natal (Pagi atau Sore).';
+  }
+
+  if (!Number.isInteger(seatCount) || seatCount < 1 || seatCount > EVENT_INFO.maxSeatsPerRegistration) {
+    errors.seatCount = `Jumlah kursi harus antara 1 sampai ${EVENT_INFO.maxSeatsPerRegistration} kursi.`;
+  }
+
+  // Enforce mandatory companion names whenever bringing other people (seatCount > 1)
+  const requiredCompanions = Number.isInteger(seatCount) && seatCount > 1 ? seatCount - 1 : 0;
+  const sanitizedCompanions: string[] = [];
+
+  if (requiredCompanions > 0) {
+    const companionErrors: Record<number, string> = {};
+    for (let i = 0; i < requiredCompanions; i += 1) {
+      const name = (input.companions[i] ?? '').trim();
+      if (name.length < 2) {
+        companionErrors[i] = `Nama lengkap pendamping ke-${i + 1} wajib diisi.`;
+      } else if (name.length > 120) {
+        companionErrors[i] = `Nama pendamping ke-${i + 1} maksimal 120 karakter.`;
+      } else if (name === '-' || name === '--') {
+        companionErrors[i] = `Tuliskan nama asli pendamping ke-${i + 1} (bukan tanda strip).`;
+      } else {
+        sanitizedCompanions.push(name);
+      }
+    }
+    if (Object.keys(companionErrors).length > 0) {
+      errors.companions = companionErrors;
+    }
+  }
+
+  // Validate session quota availability
+  if (input.serviceId === 'pagi' || input.serviceId === 'sore') {
+    const quota = quotas[input.serviceId];
+    const { remaining, isFull } = calculateQuotaSummary(quota);
+    if (!quota.isOpen) {
+      errors.serviceId = 'Pendaftaran untuk sesi yang dipilih saat ini sedang ditutup.';
+    } else if (isFull) {
+      errors.serviceId = 'Kuota 400 kursi untuk sesi ini telah terpenuhi. Silakan pilih sesi lainnya.';
+    } else if (Number.isInteger(seatCount) && seatCount > remaining) {
+      errors.seatCount = `Sisa kuota pada sesi ini tinggal ${remaining} kursi.`;
+    }
+  }
+
+  const hasErrors =
+    Boolean(errors.fullName) ||
+    Boolean(errors.email) ||
+    Boolean(errors.phone) ||
+    Boolean(errors.serviceId) ||
+    Boolean(errors.seatCount) ||
+    Boolean(errors.general) ||
+    Boolean(errors.companions && Object.keys(errors.companions).length > 0);
+
+  if (hasErrors) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    errors: {},
+    sanitized: {
+      fullName,
+      email,
+      phone,
+      serviceId: input.serviceId as ServiceId,
+      seatCount,
+      companions: sanitizedCompanions,
+    },
+  };
+}
+
+function escapeCsvCell(value: string | number | boolean): string {
+  const str = String(value);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function buildRegistrationCsv(records: RegistrationRecord[]): string {
+  const headers = [
+    'Kode Tiket',
+    'Waktu Daftar',
+    'Nama Lengkap',
+    'Email',
+    'No. WhatsApp',
+    'Sesi Ibadah',
+    'Jumlah Kursi',
+    'Nama Anggota Rombongan',
+    'Status Check-In',
+  ];
+
+  const rows = records.map((rec) => {
+    const sessionLabel = rec.serviceId === 'pagi' ? 'Sesi 1 (Pagi - 08.00 WIB)' : 'Sesi 2 (Sore - 17.00 WIB)';
+    const dateStr = rec.createdAtMs ? new Date(rec.createdAtMs).toLocaleString('id-ID') : '-';
+    return [
+      rec.ticketCode,
+      dateStr,
+      rec.fullName,
+      rec.email,
+      rec.phone,
+      sessionLabel,
+      rec.seatCount,
+      rec.companions.length > 0 ? rec.companions.join('; ') : '-',
+      rec.checkedIn ? 'Sudah Hadir' : 'Belum Hadir',
+    ]
+      .map(escapeCsvCell)
+      .join(',');
+  });
+
+  return '\uFEFF' + [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+}
+
+export function formatSheetRange(sheetTitle: string, cellRange: string): string {
+  const escapedTitle = sheetTitle.replace(/'/g, "''");
+  return `'${escapedTitle}'!${cellRange}`;
+}
+
+export function buildGoogleSheetValues(records: RegistrationRecord[]): (string | number)[][] {
+  const headers: string[] = [
+    'No.',
+    'Kode Tiket',
+    'Waktu Daftar',
+    'Nama Pendaftar',
+    'Alamat Email',
+    'No. WhatsApp',
+    'Sesi Ibadah',
+    'Jumlah Kursi',
+    'Nama Anggota Rombongan',
+    'Status Check-In',
+  ];
+
+  const rows = records.map((rec, index) => {
+    const sessionLabel =
+      rec.serviceId === 'pagi' ? 'Sesi 1 (Pagi - 08.00 WIB)' : 'Sesi 2 (Sore - 17.00 WIB)';
+    const dateStr = rec.createdAtMs
+      ? new Date(rec.createdAtMs).toLocaleString('id-ID', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      : '-';
+
+    return [
+      index + 1,
+      rec.ticketCode,
+      dateStr,
+      rec.fullName,
+      rec.email,
+      `'${rec.phone}`,
+      sessionLabel,
+      rec.seatCount,
+      rec.companions.length > 0 ? rec.companions.join(', ') : '-',
+      rec.checkedIn ? 'Sudah Hadir' : 'Belum Hadir',
+    ];
+  });
+
+  return [headers, ...rows];
+}
+

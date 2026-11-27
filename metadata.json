@@ -1,0 +1,6 @@
+{
+  "name": "Pendaftaran Ibadah Natal JKI Maranatha",
+  "description": "Website pendaftaran resmi Ibadah Natal JKI Maranatha — Minggu, 27 Desember 2026 (Sesi Pagi 08.00 WIB & Sesi Sore 17.00 WIB).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
