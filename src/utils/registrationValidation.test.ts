@@ -5,10 +5,10 @@ import {
   buildRegistrationCsv,
   calculateQuotaSummary,
   EMAIL_HASH_REGEX,
-  neutralizeSpreadsheetFormula,
   formatSheetRange,
   generateTicketCode,
   hashEmailSha256,
+  neutralizeSpreadsheetFormula,
   normalizeEmail,
   resizeCompanionsList,
   ServiceQuotaState,
@@ -226,5 +226,36 @@ test('buildGoogleSheetValues produces header + numbered registrant rows with com
   assert.equal(values[1][7], 2);
   assert.equal(values[1][8], 'Maria Lumain');
   assert.equal(values[1][9], 'Sudah Hadir');
+});
+
+test('neutralizeSpreadsheetFormula prefixes formula trigger characters with single quote and leaves normal text unchanged', () => {
+  assert.equal(neutralizeSpreadsheetFormula('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+  assert.equal(neutralizeSpreadsheetFormula('+1234'), "'+1234");
+  assert.equal(neutralizeSpreadsheetFormula('-cmd'), "'-cmd");
+  assert.equal(neutralizeSpreadsheetFormula('@SUM(1,1)'), "'@SUM(1,1)");
+  assert.equal(neutralizeSpreadsheetFormula('Yohanes Lumain'), 'Yohanes Lumain');
+});
+
+test('buildRegistrationCsv prevents cells starting with = when name contains a formula', () => {
+  const csv = buildRegistrationCsv([
+    {
+      emailHash: 'c'.repeat(64),
+      email: 'normal@example.com',
+      fullName: '=HYPERLINK("http://evil.example","Klik")',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 2,
+      companions: ['+CMD|calc'],
+      ticketCode: 'MRN-DEF456',
+      checkedIn: false,
+      createdAtMs: 1766800000000,
+    },
+  ]);
+
+  const dataLine = csv.split('\r\n')[1];
+  assert.ok(dataLine);
+  assert.ok(!dataLine.includes(',='));
+  assert.ok(dataLine.includes("'=HYPERLINK("));
+  assert.ok(dataLine.includes("'+CMD|calc"));
 });
 

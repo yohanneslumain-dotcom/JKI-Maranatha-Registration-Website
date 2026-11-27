@@ -121,9 +121,9 @@ export const ADMIN_BOOTSTRAP_EMAIL = 'yohanneslumain@gmail.com';
 export const COMMITTEE_PORTAL_EMAIL = 'panitia@jkimaranatha.org';
 
 export const GOOGLE_SHEET_CONFIG = {
-  spreadsheetId: '1SoFbBohBu-egtRDEI9yBUmV_cTQL8L1YNPzWj_e43Gc',
+  spreadsheetId: '17cnYWxzS4RXnFaF8ucWM6Ouer6lBFb27H44reBMgmAA',
   spreadsheetUrl:
-    'https://docs.google.com/spreadsheets/d/1SoFbBohBu-egtRDEI9yBUmV_cTQL8L1YNPzWj_e43Gc/edit?usp=sharing',
-  spreadsheetTitle: 'DATA PENDAFTARAN NATAL',
+    'https://docs.google.com/spreadsheets/d/17cnYWxzS4RXnFaF8ucWM6Ouer6lBFb27H44reBMgmAA/edit?usp=sharing',
+  spreadsheetTitle: 'Natal 2026 JKI Maranatha',
 } as const;
 
