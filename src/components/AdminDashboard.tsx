@@ -6,7 +6,10 @@ import {
   Circle,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
+  Loader2,
   Lock,
   LogOut,
   RefreshCw,
@@ -17,12 +20,13 @@ import {
   auth,
   clearCachedAccessToken,
   getCachedAccessToken,
-  signInAdminPortal,
+  signInAdminWithPassword,
   signInWithGoogleWorkspace,
   signOutAdmin,
 } from '../firebase';
 import {
   ADMIN_BOOTSTRAP_EMAIL,
+  COMMITTEE_PORTAL_EMAIL,
   GOOGLE_SHEET_CONFIG,
   SERVICE_LIST,
   SERVICES,
@@ -92,8 +96,8 @@ const GoogleSignInButton: React.FC<{
 
 interface AuthErrorState {
   message: string;
-  unauthorizedHost?: string;
   consoleUrl?: string;
+  consoleLabel?: string;
 }
 
 function formatFirebaseAuthError(
@@ -107,16 +111,43 @@ function formatFirebaseAuthError(
   const rawMessage = err instanceof Error ? err.message : String(err ?? '');
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
 
+  if (code === 'auth/operation-not-allowed' || rawMessage.includes('auth/operation-not-allowed')) {
+    return {
+      message:
+        'Metode login Email/Password belum diaktifkan di Firebase Console. Aktifkan provider Email/Password lalu tambahkan akun panitia (panitia@jkimaranatha.org) beserta password panitia.',
+      consoleUrl: `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`,
+      consoleLabel: 'Buka Pengaturan Sign-in Method di Firebase Console',
+    };
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    rawMessage.includes('auth/invalid-credential') ||
+    rawMessage.includes('auth/wrong-password') ||
+    rawMessage.includes('auth/user-not-found')
+  ) {
+    return {
+      message: `Password panitia salah, atau akun panitia (${COMMITTEE_PORTAL_EMAIL}) belum ditambahkan pada menu Users di Firebase Console.`,
+      consoleUrl: `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/users`,
+      consoleLabel: 'Kelola Akun Panitia di Firebase Console',
+    };
+  }
+  if (code === 'auth/too-many-requests' || rawMessage.includes('auth/too-many-requests')) {
+    return {
+      message: 'Terlalu banyak percobaan password salah. Mohon tunggu beberapa menit lalu coba lagi.',
+    };
+  }
   if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
     return {
-      message: `Domain "${currentHost || 'ini'}" belum diizinkan pada pengaturan Firebase Authentication (proyek ${firebaseProjectId}). Tambahkan "${currentHost}" di Authorized domains pada Firebase Console atau buka aplikasi lewat URL AI Studio yang terdaftar.`,
-      unauthorizedHost: currentHost || undefined,
+      message: `Domain "${currentHost || 'ini'}" belum diizinkan pada pengaturan Firebase Authentication (proyek ${firebaseProjectId}). Tambahkan "${currentHost}" di Authorized domains pada Firebase Console.`,
       consoleUrl: `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`,
+      consoleLabel: 'Buka Pengaturan Authorized Domains di Firebase Console',
     };
   }
   if (code === 'auth/popup-blocked' || rawMessage.includes('auth/popup-blocked')) {
     return {
-      message: 'Pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba masuk lagi.',
+      message: 'Pop-up izin Google Sheets diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.',
     };
   }
   if (
@@ -128,13 +159,16 @@ function formatFirebaseAuthError(
     };
   }
   return {
-    message: rawMessage || 'Gagal masuk dengan akun Google.',
+    message: rawMessage || 'Gagal masuk ke Portal Panitia.',
   };
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [user, setUser] = useState<User | null>(auth.currentUser);
   const [authReady, setAuthReady] = useState(false);
+  const [portalPassword, setPortalPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<AuthErrorState | null>(null);
   const [sheetsToken, setSheetsToken] = useState<string | null>(() => getCachedAccessToken());
   const [records, setRecords] = useState<RegistrationRecord[]>([]);
@@ -225,13 +259,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     };
   }, [sheetsToken, user, permissionDenied]);
 
-  const handleSignIn = async () => {
+  const handlePasswordSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
     setAuthError(null);
     setSheetStatusMsg(null);
+
+    if (!portalPassword.trim()) {
+      setAuthError({ message: 'Silakan masukkan password panitia terlebih dahulu.' });
+      return;
+    }
+
+    setSigningIn(true);
     try {
-      await signInAdminPortal();
+      await signInAdminWithPassword(portalPassword);
+      setPortalPassword('');
     } catch (err) {
       setAuthError(formatFirebaseAuthError(err, 'optimal-disk-f0w9t'));
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -411,21 +456,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   if (!user) {
     return (
       <section className="max-w-lg mx-auto px-5 sm:px-8 py-20">
-        <div className="bg-white border border-[#E6DFD3] rounded-xl p-8 text-center">
-          <div className="w-12 h-12 rounded-full bg-[#F3EFE8] text-[#14362A] inline-flex items-center justify-center mb-4">
-            <Lock className="w-5 h-5" aria-hidden="true" />
+        <div className="bg-white border border-[#E6DFD3] rounded-xl p-8">
+          <div className="text-center mb-6">
+            <div className="w-12 h-12 rounded-full bg-[#F3EFE8] text-[#14362A] inline-flex items-center justify-center mb-4">
+              <Lock className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <h1 className="font-serif text-2xl font-semibold text-[#14362A] mb-2">
+              Portal Panitia Ibadah Natal
+            </h1>
+            <p className="text-sm text-[#57534E] leading-relaxed">
+              Masukkan password khusus panitia untuk melihat daftar jemaat terdaftar, melakukan check-in usher, dan mengunduh atau menyinkronkan data ke{' '}
+              <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>.
+            </p>
           </div>
-          <h1 className="font-serif text-2xl font-semibold text-[#14362A] mb-2">
-            Portal Panitia Ibadah Natal
-          </h1>
-          <p className="text-sm text-[#57534E] leading-relaxed mb-6">
-            Masuk dengan akun Google panitia yang berwenang untuk melihat daftar jemaat terdaftar, melakukan check-in usher, dan menyinkronkan data ke Google Sheet{' '}
-            <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>.
-          </p>
+
           {authError && (
             <div
               role="alert"
-              className="text-left text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3.5 mb-4 space-y-2"
+              className="text-left text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3.5 mb-5 space-y-2"
             >
               <p className="leading-relaxed">{authError.message}</p>
               {authError.consoleUrl && (
@@ -435,14 +483,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 font-semibold underline underline-offset-4 hover:text-[#7F1D1D]"
                 >
-                  <span>Buka Pengaturan Authorized Domains di Firebase Console</span>
+                  <span>{authError.consoleLabel || 'Buka Firebase Console'}</span>
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 </a>
               )}
             </div>
           )}
-          <GoogleSignInButton label="Sign in with Google" onClick={handleSignIn} />
-          <p className="mt-4 text-xs text-[#78716C]">
+
+          <form onSubmit={handlePasswordSignIn} noValidate className="space-y-4">
+            <div>
+              <label
+                htmlFor="admin-portal-password"
+                className="block text-sm font-semibold text-[#1C1917] mb-1.5"
+              >
+                Password Panitia
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-portal-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={portalPassword}
+                  onChange={(e) => {
+                    setPortalPassword(e.target.value);
+                    if (authError) setAuthError(null);
+                  }}
+                  placeholder="Masukkan password panitia"
+                  className="w-full pl-4 pr-11 py-3 text-sm rounded-lg border border-[#D6CEBE] bg-white text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#14362A] focus:ring-2 focus:ring-[#14362A]/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#78716C] hover:text-[#14362A] cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {signingIn ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  <span>Memeriksa Password...</span>
+                </>
+              ) : (
+                <span>Masuk Portal Panitia</span>
+              )}
+            </button>
+          </form>
+
+          <p className="mt-5 text-center text-xs text-[#78716C]">
             Data jemaat terlindungi dan tidak dapat diakses oleh publik.
           </p>
         </div>
@@ -458,7 +558,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             Akses Terbatas Panitia
           </h1>
           <p className="text-sm text-[#57534E] leading-relaxed mb-6">
-            Akun <strong className="text-[#1C1917]">{user.email}</strong> tidak terdaftar sebagai panitia pengelola. Silakan masuk menggunakan akun admin utama ({ADMIN_BOOTSTRAP_EMAIL}).
+            Sesi aktif saat ini tidak terdaftar sebagai panitia pengelola ({COMMITTEE_PORTAL_EMAIL} atau {ADMIN_BOOTSTRAP_EMAIL}). Silakan keluar dan masuk kembali dengan password panitia.
           </p>
           <button
             type="button"
@@ -466,7 +566,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-[#1C1917] bg-white border border-[#D6CEBE] rounded-lg hover:border-[#14362A] cursor-pointer"
           >
             <LogOut className="w-4 h-4" aria-hidden="true" />
-            <span>Keluar & Ganti Akun</span>
+            <span>Keluar & Masuk Ulang</span>
           </button>
         </div>
       </section>
@@ -479,7 +579,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E6DFD3] mb-8">
         <div>
           <p className="text-xs font-medium tracking-[0.14em] text-[#785927] mb-1">
-            Portal Panitia · {user.email}
+            Portal Panitia · {user.email === COMMITTEE_PORTAL_EMAIL ? 'Akses Panitia' : user.email}
           </p>
           <h1 className="font-serif text-3xl font-semibold text-[#14362A]">
             Data Pendaftaran Ibadah Natal

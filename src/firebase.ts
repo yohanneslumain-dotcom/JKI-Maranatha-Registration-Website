@@ -3,12 +3,14 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { COMMITTEE_PORTAL_EMAIL } from './constants/eventConfig';
 
 export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
 
@@ -57,6 +59,11 @@ onAuthStateChanged(workspaceAuth, (user) => {
     cachedAccessToken = null;
   }
 });
+
+export async function signInAdminWithPassword(password: string): Promise<User> {
+  const result = await signInWithEmailAndPassword(auth, COMMITTEE_PORTAL_EMAIL, password);
+  return result.user;
+}
 
 export async function signInAdminPortal(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);

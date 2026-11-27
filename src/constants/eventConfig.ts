@@ -118,6 +118,7 @@ export const CONTACT_PERSONS: ContactPerson[] = [
 ];
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'yohanneslumain@gmail.com';
+export const COMMITTEE_PORTAL_EMAIL = 'panitia@jkimaranatha.org';
 
 export const GOOGLE_SHEET_CONFIG = {
   spreadsheetId: '1SoFbBohBu-egtRDEI9yBUmV_cTQL8L1YNPzWj_e43Gc',
