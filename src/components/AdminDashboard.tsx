@@ -558,7 +558,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             Akses Terbatas Panitia
           </h1>
           <p className="text-sm text-[#57534E] leading-relaxed mb-6">
-            Sesi aktif saat ini tidak terdaftar sebagai panitia pengelola ({COMMITTEE_PORTAL_EMAIL} atau {ADMIN_BOOTSTRAP_EMAIL}). Silakan keluar dan masuk kembali dengan password panitia.
+            Sesi aktif saat ini ({user.email || 'tidak diketahui'}) tidak memiliki izin akses panitia ({COMMITTEE_PORTAL_EMAIL} atau {ADMIN_BOOTSTRAP_EMAIL}). Silakan keluar dan masuk kembali dengan password panitia.
           </p>
           <button
             type="button"

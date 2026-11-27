@@ -9,7 +9,7 @@ import {
   User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import workspaceOAuthConfig from './workspaceOAuthConfig.json';
 import { COMMITTEE_PORTAL_EMAIL } from './constants/eventConfig';
 
 export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
@@ -32,11 +32,11 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// Google Workspace OAuth app (configured via set_up_oauth in firebase-applet-config.json)
+// Google Workspace OAuth app (configured via set_up_oauth)
 const workspaceApp =
-  firebaseConfig.projectId === firestoreProjectConfig.projectId
+  workspaceOAuthConfig.projectId === firestoreProjectConfig.projectId
     ? app
-    : initializeApp(firebaseConfig, 'workspace-oauth');
+    : initializeApp(workspaceOAuthConfig, 'workspace-oauth');
 export const workspaceAuth =
   workspaceApp === app ? auth : getAuth(workspaceApp);
 
