@@ -90,10 +90,52 @@ const GoogleSignInButton: React.FC<{
   </button>
 );
 
+interface AuthErrorState {
+  message: string;
+  unauthorizedHost?: string;
+  consoleUrl?: string;
+}
+
+function formatFirebaseAuthError(
+  err: unknown,
+  firebaseProjectId: string
+): AuthErrorState {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
+    return {
+      message: `Domain "${currentHost || 'ini'}" belum diizinkan pada pengaturan Firebase Authentication (proyek ${firebaseProjectId}). Tambahkan "${currentHost}" di Authorized domains pada Firebase Console atau buka aplikasi lewat URL AI Studio yang terdaftar.`,
+      unauthorizedHost: currentHost || undefined,
+      consoleUrl: `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`,
+    };
+  }
+  if (code === 'auth/popup-blocked' || rawMessage.includes('auth/popup-blocked')) {
+    return {
+      message: 'Pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba masuk lagi.',
+    };
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    rawMessage.includes('auth/popup-closed-by-user')
+  ) {
+    return {
+      message: 'Jendela login Google ditutup sebelum proses selesai. Silakan coba lagi.',
+    };
+  }
+  return {
+    message: rawMessage || 'Gagal masuk dengan akun Google.',
+  };
+}
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [user, setUser] = useState<User | null>(auth.currentUser);
   const [authReady, setAuthReady] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<AuthErrorState | null>(null);
   const [sheetsToken, setSheetsToken] = useState<string | null>(() => getCachedAccessToken());
   const [records, setRecords] = useState<RegistrationRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
@@ -189,9 +231,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     try {
       await signInAdminPortal();
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.'
-      );
+      setAuthError(formatFirebaseAuthError(err, 'optimal-disk-f0w9t'));
     }
   };
 
@@ -208,9 +248,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       }
       setSheetsToken(res.accessToken);
     } catch (err) {
+      const formatted = formatFirebaseAuthError(err, 'gen-lang-client-0879847516');
       setSheetStatusMsg({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal menghubungkan Google Sheets.',
+        text: formatted.message,
       });
     }
   };
@@ -382,12 +423,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>.
           </p>
           {authError && (
-            <p
+            <div
               role="alert"
-              className="text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3 mb-4"
+              className="text-left text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3.5 mb-4 space-y-2"
             >
-              {authError}
-            </p>
+              <p className="leading-relaxed">{authError.message}</p>
+              {authError.consoleUrl && (
+                <a
+                  href={authError.consoleUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 font-semibold underline underline-offset-4 hover:text-[#7F1D1D]"
+                >
+                  <span>Buka Pengaturan Authorized Domains di Firebase Console</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </a>
+              )}
+            </div>
           )}
           <GoogleSignInButton label="Sign in with Google" onClick={handleSignIn} />
           <p className="mt-4 text-xs text-[#78716C]">
