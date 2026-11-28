@@ -12,17 +12,20 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mail,
   QrCode,
   RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
+import { EmailQrModal } from './EmailQrModal';
 import { QrCheckInModal } from './QrCheckInModal';
 import { TicketQrModal } from './TicketQrModal';
 import {
   auth,
   clearCachedAccessToken,
   getCachedAccessToken,
+  getCachedWorkspaceEmail,
   signInAdminWithPassword,
   signInWithGoogleWorkspace,
   signOutAdmin,
@@ -174,6 +177,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<AuthErrorState | null>(null);
   const [sheetsToken, setSheetsToken] = useState<string | null>(() => getCachedAccessToken());
+  const [workspaceEmail, setWorkspaceEmail] = useState<string | null>(() => getCachedWorkspaceEmail());
   const [records, setRecords] = useState<RegistrationRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
@@ -183,6 +187,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [qrPreviewRecord, setQrPreviewRecord] = useState<RegistrationRecord | null>(null);
+  const [emailQrTargets, setEmailQrTargets] = useState<RegistrationRecord[] | null>(null);
+  const [sentEmailHashes, setSentEmailHashes] = useState<Record<string, boolean>>({});
 
   // Google Sheets Sync & Preview states
   const [sheetPreview, setSheetPreview] = useState<SheetSyncPreview | null>(null);
@@ -200,9 +206,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       setAuthReady(true);
       if (!u) {
         setSheetsToken(null);
+        setWorkspaceEmail(null);
         setSheetPreview(null);
       } else {
         setSheetsToken(getCachedAccessToken());
+        setWorkspaceEmail(getCachedWorkspaceEmail());
       }
     });
     return () => unsub();
@@ -285,32 +293,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     }
   };
 
-  const handleConnectSheets = async () => {
+  const handleConnectWorkspace = async (): Promise<string | null> => {
     setSheetStatusMsg(null);
     try {
       const res = await signInWithGoogleWorkspace();
       if (!res.accessToken) {
         setSheetStatusMsg({
           type: 'error',
-          text: 'Izin akses Google Sheets tidak diberikan. Pastikan Anda mencentang izin Google Sheets saat masuk.',
+          text: 'Izin akses Google Workspace tidak diberikan. Pastikan Anda mencentang izin Google Sheets / Gmail saat masuk.',
         });
-        return;
+        return null;
       }
       setSheetsToken(res.accessToken);
+      setWorkspaceEmail(res.email);
+      return res.accessToken;
     } catch (err) {
-      const formatted = formatFirebaseAuthError(err, 'gen-lang-client-0879847516');
+      const formatted = formatFirebaseAuthError(err, 'gen-lang-client-0651290651');
       setSheetStatusMsg({
         type: 'error',
         text: formatted.message,
       });
+      return null;
     }
   };
 
   const handleSignOut = async () => {
     setShowQrScanner(false);
     setQrPreviewRecord(null);
+    setEmailQrTargets(null);
     await signOutAdmin();
     setSheetsToken(null);
+    setWorkspaceEmail(null);
     setSheetPreview(null);
     setSheetStatusMsg(null);
   };
@@ -635,19 +648,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         </div>
       </div>
 
-      {/* Google Sheets Integration Panel */}
+      {/* Google Workspace Integration Panel (Sheet & Gmail QR Dispatch) */}
       <div className="bg-white border border-[#E6DFD3] rounded-xl p-6 mb-8">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-[#14362A]">
               <FileSpreadsheet className="w-5 h-5 shrink-0" aria-hidden="true" />
               <h2 className="font-serif text-xl font-semibold">
-                Sinkronisasi Google Sheet · {sheetPreview?.meta.title || GOOGLE_SHEET_CONFIG.spreadsheetTitle}
+                Google Sheet &amp; Kirim QR via Email · {sheetPreview?.meta.title || GOOGLE_SHEET_CONFIG.spreadsheetTitle}
               </h2>
             </div>
             <p className="text-sm text-[#57534E] leading-relaxed max-w-2xl">
-              Kirim seluruh daftar pendaftar (&ldquo;Who&rsquo;s Registered&rdquo;) beserta nama anggota rombongan dan status check-in langsung ke Google Sheet panitia.
+              Sinkronkan data pendaftar ke Google Sheet atau kirimkan E-Tiket QR Code ke email jemaat secara langsung lewat Gmail (pilih akun <strong className="text-[#1C1917]">maranathajki@gmail.com</strong> saat masuk).
             </p>
+            {workspaceEmail && (
+              <p className="text-xs text-[#14362A] font-medium">
+                Akun Google terhubung: <strong className="text-[#1C1917]">{workspaceEmail}</strong>
+              </p>
+            )}
             {sheetPreview && (
               <p className="text-xs text-[#78716C] tabular-nums">
                 Tab aktif: <strong className="text-[#1C1917]">{sheetPreview.meta.firstSheetTitle}</strong> ·{' '}
@@ -657,11 +675,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              data-testid="open-email-qr-btn"
+              disabled={filteredRecords.length === 0 || loadingRecords}
+              onClick={() => setEmailQrTargets(filteredRecords)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Mail className="w-4 h-4" aria-hidden="true" />
+              <span>Kirim QR ke Email ({filteredRecords.length})</span>
+            </button>
+
             {!sheetsToken ? (
               <div className="w-full sm:w-auto min-w-[230px]">
                 <GoogleSignInButton
-                  label="Sign in with Google untuk Sheet"
-                  onClick={handleConnectSheets}
+                  label="Sign in with Google"
+                  onClick={() => void handleConnectWorkspace()}
                 />
               </div>
             ) : (
@@ -682,10 +711,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                   type="button"
                   disabled={syncingSheet || loadingRecords}
                   onClick={() => setShowSyncConfirm(true)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
-                  <span>Sinkronkan Semua Data ({records.length})</span>
+                  <span>Sinkronkan Sheet ({records.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConnectWorkspace()}
+                  className="px-3.5 py-2.5 text-xs font-medium text-[#57534E] bg-white border border-[#D6CEBE] rounded-lg hover:border-[#14362A] hover:text-[#1C1917] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Ganti Akun
                 </button>
               </>
             )}
@@ -866,6 +902,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
                         <button
                           type="button"
+                          onClick={() => setEmailQrTargets([rec])}
+                          aria-label={`Kirim QR via email ke ${rec.fullName}`}
+                          title={
+                            sentEmailHashes[rec.emailHash]
+                              ? 'Email QR sudah dikirim (klik untuk kirim ulang)'
+                              : 'Kirim E-Tiket QR via Email'
+                          }
+                          className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                            sentEmailHashes[rec.emailHash]
+                              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                              : 'border-[#E6DFD3] text-[#14362A] hover:border-[#14362A]'
+                          }`}
+                        >
+                          <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => setQrPreviewRecord(rec)}
                           aria-label={`Lihat QR Tiket ${rec.fullName}`}
                           title="Lihat QR Tiket"
@@ -992,6 +1046,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         <TicketQrModal
           record={qrPreviewRecord}
           onClose={() => setQrPreviewRecord(null)}
+        />
+      )}
+
+      {/* Portal-Only Email QR Dispatch Modal */}
+      {emailQrTargets && (
+        <EmailQrModal
+          targets={emailQrTargets}
+          accessToken={sheetsToken}
+          senderEmail={workspaceEmail}
+          onConnectGoogle={handleConnectWorkspace}
+          onTokenInvalidated={() => {
+            clearCachedAccessToken();
+            setSheetsToken(null);
+            setWorkspaceEmail(null);
+          }}
+          onSentRecord={(emailHash) =>
+            setSentEmailHashes((prev) => ({ ...prev, [emailHash]: true }))
+          }
+          onClose={() => setEmailQrTargets(null)}
         />
       )}
     </section>

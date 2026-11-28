@@ -13,7 +13,10 @@ import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import workspaceOAuthConfig from './workspaceOAuthConfig.json';
 import { COMMITTEE_PORTAL_EMAIL } from './constants/eventConfig';
 
-export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
+export const SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/gmail.send',
+] as const;
 
 // Provisioned Firestore backend config for this applet (ai-studio-2393c34d-97d7-48a0-8bf9-13379156c057)
 const firestoreProjectConfig = {
@@ -59,17 +62,20 @@ workspaceProvider.setCustomParameters({ prompt: 'select_account' });
 
 // Strict in-memory caching for OAuth access token (never persisted to localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
+let cachedWorkspaceEmail: string | null = null;
 let isSigningInWorkspace = false;
 
 onAuthStateChanged(auth, (user) => {
   if (!user && !isSigningInWorkspace) {
     cachedAccessToken = null;
+    cachedWorkspaceEmail = null;
   }
 });
 
 onAuthStateChanged(workspaceAuth, (user) => {
   if (!user && !isSigningInWorkspace) {
     cachedAccessToken = null;
+    cachedWorkspaceEmail = null;
   }
 });
 
@@ -86,15 +92,18 @@ export async function signInAdminPortal(): Promise<User> {
 export async function signInWithGoogleWorkspace(): Promise<{
   user: User;
   accessToken: string | null;
+  email: string | null;
 }> {
   isSigningInWorkspace = true;
   try {
     const result = await signInWithPopup(workspaceAuth, workspaceProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     cachedAccessToken = credential?.accessToken ?? null;
+    cachedWorkspaceEmail = result.user.email ?? null;
     return {
       user: result.user,
       accessToken: cachedAccessToken,
+      email: cachedWorkspaceEmail,
     };
   } finally {
     isSigningInWorkspace = false;
@@ -105,12 +114,18 @@ export function getCachedAccessToken(): string | null {
   return cachedAccessToken;
 }
 
+export function getCachedWorkspaceEmail(): string | null {
+  return cachedWorkspaceEmail;
+}
+
 export function clearCachedAccessToken(): void {
   cachedAccessToken = null;
+  cachedWorkspaceEmail = null;
 }
 
 export async function signOutAdmin(): Promise<void> {
   cachedAccessToken = null;
+  cachedWorkspaceEmail = null;
   await Promise.all([
     signOut(auth),
     workspaceAuth !== auth ? signOut(workspaceAuth) : Promise.resolve(),
