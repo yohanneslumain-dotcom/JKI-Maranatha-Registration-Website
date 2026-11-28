@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertCircle, Check, Loader2, Plus, Trash2, Users } from 'lucide-react';
 import { EVENT_INFO, SERVICE_LIST, SERVICES, ServiceId } from '../constants/eventConfig';
 import {
@@ -20,7 +20,7 @@ import {
 interface RegistrationFormProps {
   quotas: Record<ServiceId, ServiceQuotaState>;
   selectedServiceId: ServiceId | '';
-  onServiceChange: (serviceId: ServiceId) => void;
+  onServiceChange: (serviceId: ServiceId | '') => void;
   onSuccess: (record: RegistrationRecord) => void;
 }
 
@@ -41,6 +41,24 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const allSessionsClosed =
+    !calculateQuotaSummary(quotas.pagi).isAvailable &&
+    !calculateQuotaSummary(quotas.sore).isAvailable;
+
+  useEffect(() => {
+    if (!selectedServiceId) return;
+    const summary = calculateQuotaSummary(quotas[selectedServiceId]);
+    if (!summary.isAvailable) {
+      onServiceChange('');
+      setErrors((prev) => ({
+        ...prev,
+        serviceId: summary.isFull
+          ? 'Sesi yang Anda pilih baru saja mencapai kuota maksimal dan ditutup otomatis. Silakan pilih sesi lain yang tersedia.'
+          : 'Sesi yang Anda pilih saat ini telah ditutup. Silakan pilih sesi lain yang tersedia.',
+      }));
+    }
+  }, [quotas, selectedServiceId, onServiceChange]);
 
   const handleSeatCountChange = (nextSeats: number) => {
     setSeatCount(nextSeats);
@@ -408,10 +426,10 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                       </div>
 
                       <p className="text-xs text-[#57534E] tabular-nums">
-                        {!quota.isOpen
-                          ? 'Pendaftaran ditutup'
-                          : isFull
-                            ? 'Kuota 400 kursi penuh'
+                        {isFull
+                          ? `Kuota ${quota.capacity} kursi penuh · Ditutup otomatis`
+                          : !quota.isOpen
+                            ? 'Pendaftaran ditutup'
                             : `Tersedia ${remaining} dari ${quota.capacity} kursi`}
                       </p>
                     </label>
@@ -608,6 +626,19 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             </div>
           )}
 
+          {allSessionsClosed && (
+            <div
+              role="status"
+              data-testid="all-sessions-closed-notice"
+              className="flex items-start gap-3 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-sm"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+              <p>
+                Seluruh sesi Ibadah Natal saat ini telah ditutup karena kuota maksimal telah terpenuhi atau ditutup oleh panitia.
+              </p>
+            </div>
+          )}
+
           {/* Submit Footer Bar */}
           <div className="bg-white border border-[#E6DFD3] rounded-xl px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -622,7 +653,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             </div>
             <button
               type="submit"
-              disabled={submitting || Boolean(duplicateNotice)}
+              disabled={submitting || Boolean(duplicateNotice) || allSessionsClosed}
               className="inline-flex items-center justify-center gap-2 px-7 py-3.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7F1D1D]"
             >
               {submitting ? (
@@ -630,6 +661,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                   <span>Memproses Pendaftaran...</span>
                 </>
+              ) : allSessionsClosed ? (
+                <span>Pendaftaran Ditutup</span>
               ) : (
                 <span>Daftar Ibadah Natal</span>
               )}

@@ -89,6 +89,7 @@ export function calculateQuotaSummary(quota: ServiceQuotaState): {
   remaining: number;
   percentUsed: number;
   isFull: boolean;
+  isClosed: boolean;
   isAvailable: boolean;
 } {
   const capacity = Math.max(1, quota.capacity);
@@ -96,8 +97,19 @@ export function calculateQuotaSummary(quota: ServiceQuotaState): {
   const remaining = Math.max(0, capacity - booked);
   const percentUsed = Math.min(100, Math.round((booked / capacity) * 100));
   const isFull = remaining === 0;
-  const isAvailable = quota.isOpen && !isFull;
-  return { remaining, percentUsed, isFull, isAvailable };
+  const isClosed = !quota.isOpen || isFull;
+  const isAvailable = !isClosed;
+  return { remaining, percentUsed, isFull, isClosed, isAvailable };
+}
+
+export function shouldAutoCloseSession(quota: ServiceQuotaState): boolean {
+  const capacity = Math.max(1, quota.capacity);
+  return quota.isOpen && quota.bookedSeats >= capacity;
+}
+
+export function canReopenSession(quota: ServiceQuotaState): boolean {
+  const capacity = Math.max(1, quota.capacity);
+  return !quota.isOpen && quota.bookedSeats < capacity;
 }
 
 export function resizeCompanionsList(current: string[], newSeatCount: number): string[] {
@@ -179,7 +191,7 @@ export function validateRegistrationInput(
     if (!quota.isOpen) {
       errors.serviceId = 'Pendaftaran untuk sesi yang dipilih saat ini sedang ditutup.';
     } else if (isFull) {
-      errors.serviceId = 'Kuota 400 kursi untuk sesi ini telah terpenuhi. Silakan pilih sesi lainnya.';
+      errors.serviceId = `Kuota ${quota.capacity} kursi untuk sesi ini telah penuh dan pendaftaran ditutup otomatis. Silakan pilih sesi lainnya.`;
     } else if (Number.isInteger(seatCount) && seatCount > remaining) {
       errors.seatCount = `Sisa kuota pada sesi ini tinggal ${remaining} kursi.`;
     }

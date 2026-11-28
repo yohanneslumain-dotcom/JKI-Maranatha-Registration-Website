@@ -288,9 +288,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                           }`}
                         >
                           {!quota.isOpen
-                            ? 'Pendaftaran Ditutup'
+                            ? isFull
+                              ? 'Kuota Penuh · Sesi Ditutup'
+                              : 'Pendaftaran Ditutup'
                             : isFull
-                              ? 'Kuota Penuh'
+                              ? 'Kuota Penuh · Sesi Ditutup'
                               : `${remaining} kursi tersisa`}
                         </span>
                       </div>
@@ -338,9 +340,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       >
                         <span>
                           {!isAvailable
-                            ? !quota.isOpen
-                              ? 'Sesi Ditutup'
-                              : 'Kuota Sesi Penuh'
+                            ? isFull
+                              ? 'Sesi Ditutup (Kuota Penuh)'
+                              : 'Sesi Ditutup'
                             : isSelected
                               ? `Terpilih: ${service.code} (${service.timeLabel})`
                               : `Pilih ${service.code} (${service.timeLabel})`}

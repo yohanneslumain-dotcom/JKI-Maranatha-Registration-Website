@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -53,8 +53,10 @@ import {
 } from '../services/googleSheetsService';
 import {
   buildRegistrationCsv,
+  calculateQuotaSummary,
   RegistrationRecord,
   ServiceQuotaState,
+  shouldAutoCloseSession,
 } from '../utils/registrationValidation';
 
 interface AdminDashboardProps {
@@ -202,6 +204,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     consoleUrl?: string;
     consoleLabel?: string;
   } | null>(null);
+  const autoClosingRef = useRef<Record<ServiceId, boolean>>({
+    pagi: false,
+    sore: false,
+  });
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -241,6 +247,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
     return () => unsub();
   }, [authReady, user]);
+
+  useEffect(() => {
+    if (!authReady || !user || permissionDenied) return;
+
+    (['pagi', 'sore'] as const).forEach((sid) => {
+      const q = quotas[sid];
+      if (!shouldAutoCloseSession(q)) {
+        autoClosingRef.current[sid] = false;
+        return;
+      }
+      if (autoClosingRef.current[sid]) return;
+      autoClosingRef.current[sid] = true;
+      void updateServiceQuotaAdmin(sid, {
+        isOpen: false,
+        capacity: q.capacity,
+        bookedSeats: q.bookedSeats,
+      }).catch(() => {
+        autoClosingRef.current[sid] = false;
+      });
+    });
+  }, [authReady, user, permissionDenied, quotas]);
 
   useEffect(() => {
     if (!sheetsToken || !user || permissionDenied) return;
@@ -460,10 +487,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
   const handleToggleSessionOpen = async (serviceId: ServiceId) => {
     const q = quotas[serviceId];
+    const { isFull } = calculateQuotaSummary(q);
+    if (isFull && !q.isOpen) {
+      return;
+    }
+    const nextIsOpen = isFull ? false : !q.isOpen;
     setBusyId(`quota-${serviceId}`);
     try {
       await updateServiceQuotaAdmin(serviceId, {
-        isOpen: !q.isOpen,
+        isOpen: nextIsOpen,
         capacity: q.capacity,
         bookedSeats: q.bookedSeats,
       });
@@ -799,24 +831,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
         {SERVICE_LIST.map((srv) => {
           const q = quotas[srv.id];
+          const { isFull } = calculateQuotaSummary(q);
           return (
             <div
               key={srv.id}
+              data-testid={`admin-session-control-${srv.id}`}
               className="bg-[#F3EFE8]/70 border border-[#E6DFD3] rounded-xl p-4 flex items-center justify-between gap-4"
             >
               <div>
                 <p className="text-sm font-semibold text-[#1C1917]">{srv.shortLabel}</p>
                 <p className="text-xs text-[#57534E] tabular-nums">
-                  Status: {q.isOpen ? 'Dibuka' : 'Ditutup'} · Terisi {q.bookedSeats}/{q.capacity} kursi
+                  Status:{' '}
+                  <strong className={isFull || !q.isOpen ? 'text-[#991B1B]' : 'text-[#14362A]'}>
+                    {isFull
+                      ? 'Ditutup Otomatis (Kuota Penuh)'
+                      : q.isOpen
+                        ? 'Dibuka'
+                        : 'Ditutup'}
+                  </strong>{' '}
+                  · Terisi {q.bookedSeats}/{q.capacity} kursi
                 </p>
               </div>
               <button
                 type="button"
-                disabled={busyId === `quota-${srv.id}`}
+                disabled={busyId === `quota-${srv.id}` || isFull}
                 onClick={() => handleToggleSessionOpen(srv.id)}
-                className="px-3.5 py-2 text-xs font-semibold rounded-lg border bg-white border-[#D6CEBE] text-[#14362A] hover:border-[#14362A] cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg border bg-white border-[#D6CEBE] text-[#14362A] hover:border-[#14362A] cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {q.isOpen ? 'Tutup Sesi' : 'Buka Sesi'}
+                {isFull
+                  ? 'Kuota Penuh (Ditutup)'
+                  : q.isOpen
+                    ? 'Tutup Sesi'
+                    : 'Buka Sesi'}
               </button>
             </div>
           );

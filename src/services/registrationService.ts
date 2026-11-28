@@ -39,7 +39,7 @@ export class QuotaFullError extends Error {
       isClosed
         ? 'Pendaftaran untuk sesi yang dipilih saat ini telah ditutup.'
         : remainingSeats <= 0
-          ? 'Kuota 400 kursi untuk sesi ini sudah penuh. Silakan pilih sesi lainnya.'
+          ? 'Kuota kursi untuk sesi ini sudah penuh dan pendaftaran ditutup otomatis. Silakan pilih sesi lainnya.'
           : `Sisa kursi untuk sesi ini tinggal ${remainingSeats} kursi.`
     );
     this.name = 'QuotaFullError';

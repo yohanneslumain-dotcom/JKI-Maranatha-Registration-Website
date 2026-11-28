@@ -5,6 +5,7 @@ import {
   buildRegistrationCsv,
   buildTicketQrPayload,
   calculateQuotaSummary,
+  canReopenSession,
   EMAIL_HASH_REGEX,
   findRegistrationByTicketCode,
   formatSheetRange,
@@ -16,6 +17,7 @@ import {
   RegistrationRecord,
   resizeCompanionsList,
   ServiceQuotaState,
+  shouldAutoCloseSession,
   TICKET_CODE_REGEX,
   validateRegistrationInput,
 } from './registrationValidation';
@@ -141,12 +143,41 @@ test('resizeCompanionsList keeps existing names and clamps between 0 and 4', () 
   assert.equal(resizeCompanionsList([], 5).length, 4);
 });
 
-test('calculateQuotaSummary detects full and closed states accurately', () => {
-  const full = calculateQuotaSummary({ serviceId: 'pagi', capacity: 400, bookedSeats: 400, isOpen: true });
-  assert.equal(full.remaining, 0);
-  assert.equal(full.isFull, true);
-  assert.equal(full.isAvailable, false);
-  assert.equal(full.percentUsed, 100);
+test('calculateQuotaSummary, shouldAutoCloseSession, and canReopenSession detect full/auto-closed states accurately', () => {
+  const fullOpen: ServiceQuotaState = { serviceId: 'pagi', capacity: 400, bookedSeats: 400, isOpen: true };
+  const fullSummary = calculateQuotaSummary(fullOpen);
+  assert.equal(fullSummary.remaining, 0);
+  assert.equal(fullSummary.isFull, true);
+  assert.equal(fullSummary.isClosed, true);
+  assert.equal(fullSummary.isAvailable, false);
+  assert.equal(fullSummary.percentUsed, 100);
+  assert.equal(shouldAutoCloseSession(fullOpen), true);
+  assert.equal(canReopenSession(fullOpen), false);
+
+  const fullClosed: ServiceQuotaState = { serviceId: 'pagi', capacity: 400, bookedSeats: 400, isOpen: false };
+  assert.equal(shouldAutoCloseSession(fullClosed), false);
+  assert.equal(canReopenSession(fullClosed), false);
+
+  const freedClosed: ServiceQuotaState = { serviceId: 'pagi', capacity: 400, bookedSeats: 399, isOpen: false };
+  assert.equal(shouldAutoCloseSession(freedClosed), false);
+  assert.equal(canReopenSession(freedClosed), true);
+
+  const rejectedAtMax = validateRegistrationInput(
+    {
+      fullName: 'Daniel',
+      email: 'daniel@example.com',
+      phone: '08123456789',
+      serviceId: 'pagi',
+      seatCount: 1,
+      companions: [],
+    },
+    {
+      pagi: fullOpen,
+      sore: defaultQuotas.sore,
+    }
+  );
+  assert.equal(rejectedAtMax.valid, false);
+  assert.match(rejectedAtMax.errors.serviceId ?? '', /ditutup otomatis/i);
 });
 
 test('buildRegistrationCsv formats companion lists and escapes commas cleanly', () => {
