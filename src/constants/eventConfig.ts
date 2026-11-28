@@ -31,8 +31,8 @@ export const EVENT_INFO = {
   deadlineDisplay: 'Minggu, 6 Desember 2026',
   defaultCapacityPerSession: 400,
   maxSeatsPerRegistration: 5,
-  heroImageUrl: '/src/assets/images/christmas_sanctuary_hero_1795504050343.jpg',
-  heroImageAlt: 'Suasana Main Hall Gereja JKI Maranatha dengan dekorasi Natal yang hangat dan tenang',
+  heroImageUrl: '/src/assets/images/jki_maranatha_facade_hero_1795855060780.jpg',
+  heroImageAlt: 'Fasad Gereja JKI Maranatha dengan logo dan tulisan timbul JKI Maranatha berlatar nuansa hangat Natal',
 } as const;
 
 export const SERVICES: Record<ServiceId, ServiceDefinition> = {
@@ -45,8 +45,8 @@ export const SERVICES: Record<ServiceId, ServiceDefinition> = {
     doorsOpenLabel: 'Pintu dibuka 07.30 WIB',
     description: 'Ibadah perayaan Natal pagi hari bersama keluarga besar jemaat di Main Hall.',
     defaultCapacity: 400,
-    imageUrl: '/src/assets/images/morning_service_light_1795504049548.jpg',
-    imageAlt: 'Cahaya pagi yang hangat menyinari ruang ibadah Natal Sesi Pagi',
+    imageUrl: '/src/assets/images/sesi_pagi_sanctuary_lit_1795855373216.jpg',
+    imageAlt: 'Suasana Main Hall Gereja JKI Maranatha dengan pencahayaan terang menyambut Ibadah Natal Sesi Pagi',
   },
   sore: {
     id: 'sore',
@@ -57,8 +57,8 @@ export const SERVICES: Record<ServiceId, ServiceDefinition> = {
     doorsOpenLabel: 'Pintu dibuka 16.30 WIB',
     description: 'Ibadah perayaan Natal sore hari dalam suasana pujian dan penyembahan bersama.',
     defaultCapacity: 400,
-    imageUrl: '/src/assets/images/evening_candlelight_service_1795504049603.jpg',
-    imageAlt: 'Suasana cahaya lilin hangat ruang ibadah Natal Sesi Sore',
+    imageUrl: '/src/assets/images/sesi_sore_sanctuary_lit_1795855373786.jpg',
+    imageAlt: 'Suasana Main Hall Gereja JKI Maranatha dengan pencahayaan hangat untuk Ibadah Natal Sesi Sore',
   },
 };
 
