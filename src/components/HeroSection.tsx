@@ -269,13 +269,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                           setServiceImgErrors((prev) => ({ ...prev, [service.id]: true }))
                         }
                         className={`w-full h-full object-cover transition-all duration-300 ${
-                          !isAvailable ? 'opacity-55 grayscale-[35%]' : ''
+                          !isAvailable ? 'grayscale contrast-105 opacity-75' : ''
                         }`}
                       />
                     ) : (
                       <div
                         className={`w-full h-full flex items-center justify-center bg-[#14362A] text-[#FAF8F4] font-serif text-xl ${
-                          !isAvailable ? 'opacity-55' : ''
+                          !isAvailable ? 'grayscale opacity-75' : ''
                         }`}
                       >
                         {service.title}
@@ -283,7 +283,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                     )}
 
                     {!isAvailable && (
-                      <div className="absolute inset-0 bg-[#FAF8F4]/35 flex items-center justify-center p-2 pointer-events-none">
+                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center p-2 pointer-events-none">
                         <SessionClosedStamp reason={isFull ? 'full' : 'closed'} />
                       </div>
                     )}
