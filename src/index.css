@@ -13,16 +13,9 @@
     font-family: var(--font-sans);
   }
 
-  @media (max-width: 1023px) {
-    html {
-      scroll-snap-type: y proximity;
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
     html {
       scroll-behavior: auto;
-      scroll-snap-type: none;
     }
   }
 }

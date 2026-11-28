@@ -4,7 +4,7 @@ import { CONTACT_PERSONS, EVENT_INFO } from '../constants/eventConfig';
 
 export const GuidelinesAndContact: React.FC = () => {
   return (
-    <section id="kontak" className="no-print scroll-mt-16 snap-start py-10 lg:py-16">
+    <section id="kontak" className="no-print scroll-mt-16 py-10 lg:py-16">
       <div className="max-w-6xl mx-auto px-5 sm:px-8">
         <div className="bg-[#F3EFE8]/80 border border-[#E6DFD3] rounded-xl p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
           <div className="lg:col-span-5">

@@ -29,7 +29,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     <section id="top" className="no-print border-b border-[#E6DFD3]">
       {/* Page 1 (Mobile) / Editorial Asymmetric Hero */}
       <div className="max-w-6xl mx-auto px-5 sm:px-8">
-        <div className="snap-start min-h-[calc(100svh-65px)] lg:min-h-0 flex flex-col justify-between lg:block pt-4 pb-5 sm:pt-8 sm:pb-10 lg:pt-16 lg:pb-16">
+        <div className="min-h-[calc(100svh-65px)] lg:min-h-0 flex flex-col justify-between lg:block pt-4 pb-5 sm:pt-8 sm:pb-10 lg:pt-16 lg:pb-16">
           <div className="flex-1 flex flex-col justify-center lg:block">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-8 lg:gap-12 items-stretch">
               {/* Left Editorial Column */}
@@ -139,7 +139,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         <div
           id="ketentuan"
           data-testid="hero-terms-conditions"
-          className="scroll-mt-16 snap-start min-h-[calc(100svh-65px)] lg:min-h-0 flex flex-col justify-center lg:block py-8 lg:py-0 lg:pb-16 lg:pt-10 border-t border-[#E6DFD3]"
+          className="scroll-mt-16 py-9 lg:py-0 lg:pb-16 lg:pt-10 border-t border-[#E6DFD3]"
         >
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-2 md:gap-3 mb-5 md:mb-7">
             <div>
@@ -227,7 +227,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       {/* Page 3 (Mobile) / Full-Width Schedule & Live Seat Quota Strip */}
       <div
         id="jadwal"
-        className="scroll-mt-16 snap-start min-h-[calc(100svh-65px)] lg:min-h-0 flex flex-col justify-center lg:block bg-[#F3EFE8]/70 border-t border-[#E6DFD3]"
+        className="scroll-mt-16 bg-[#F3EFE8]/70 border-t border-[#E6DFD3]"
       >
         <div className="max-w-6xl mx-auto px-5 sm:px-8 py-8 sm:py-12 lg:py-14 w-full">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-2 md:gap-4 mb-5 md:mb-8">
