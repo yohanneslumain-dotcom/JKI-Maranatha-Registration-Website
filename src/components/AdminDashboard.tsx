@@ -13,6 +13,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  MessageCircle,
   QrCode,
   RefreshCw,
   Search,
@@ -21,6 +22,7 @@ import {
 import { EmailQrModal } from './EmailQrModal';
 import { QrCheckInModal } from './QrCheckInModal';
 import { TicketQrModal } from './TicketQrModal';
+import { WhatsAppQrModal } from './WhatsAppQrModal';
 import workspaceOAuthConfig from '../../firebase-applet-config.json';
 import {
   auth,
@@ -192,6 +194,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [qrPreviewRecord, setQrPreviewRecord] = useState<RegistrationRecord | null>(null);
   const [emailQrTargets, setEmailQrTargets] = useState<RegistrationRecord[] | null>(null);
   const [sentEmailHashes, setSentEmailHashes] = useState<Record<string, boolean>>({});
+  const [waQrTargets, setWaQrTargets] = useState<RegistrationRecord[] | null>(null);
+  const [sentWaHashes, setSentWaHashes] = useState<Record<string, boolean>>({});
 
   // Google Sheets Sync & Preview states
   const [sheetPreview, setSheetPreview] = useState<SheetSyncPreview | null>(null);
@@ -355,6 +359,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     setShowQrScanner(false);
     setQrPreviewRecord(null);
     setEmailQrTargets(null);
+    setWaQrTargets(null);
     await signOutAdmin();
     setSheetsToken(null);
     setWorkspaceEmail(null);
@@ -698,7 +703,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
               </h2>
             </div>
             <p className="text-sm text-[#57534E] leading-relaxed max-w-2xl">
-              Sinkronkan data pendaftar ke Google Sheet atau kirimkan E-Tiket QR Code ke email jemaat secara langsung lewat Gmail (pilih akun <strong className="text-[#1C1917]">maranathajki@gmail.com</strong> saat masuk).
+              Sinkronkan data pendaftar ke Google Sheet, kirimkan E-Tiket QR Code via Gmail (pilih <strong className="text-[#1C1917]">maranathajki@gmail.com</strong>), atau kirim langsung lewat <strong className="text-[#1C1917]">Bot WhatsApp</strong> gratis.
             </p>
             {workspaceEmail && (
               <p className="text-xs text-[#14362A] font-medium">
@@ -714,6 +719,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              data-testid="open-wa-qr-btn"
+              disabled={filteredRecords.length === 0 || loadingRecords}
+              onClick={() => setWaQrTargets(filteredRecords)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <MessageCircle className="w-4 h-4" aria-hidden="true" />
+              <span>Kirim QR ke WA ({filteredRecords.length})</span>
+            </button>
+
             <button
               type="button"
               data-testid="open-email-qr-btn"
@@ -968,6 +984,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
                         <button
                           type="button"
+                          onClick={() => setWaQrTargets([rec])}
+                          aria-label={`Kirim QR via WhatsApp ke ${rec.fullName}`}
+                          title={
+                            sentWaHashes[rec.emailHash]
+                              ? 'QR WhatsApp sudah dikirim (klik untuk kirim ulang)'
+                              : 'Kirim E-Tiket QR via Bot WhatsApp'
+                          }
+                          className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                            sentWaHashes[rec.emailHash]
+                              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                              : 'border-[#E6DFD3] text-[#15803D] hover:border-[#15803D]'
+                          }`}
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => setEmailQrTargets([rec])}
                           aria-label={`Kirim QR via email ke ${rec.fullName}`}
                           title={
@@ -1131,6 +1165,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             setSentEmailHashes((prev) => ({ ...prev, [emailHash]: true }))
           }
           onClose={() => setEmailQrTargets(null)}
+        />
+      )}
+
+      {/* Portal-Only WhatsApp Bot QR Dispatch Modal */}
+      {waQrTargets && (
+        <WhatsAppQrModal
+          targets={waQrTargets}
+          onSentRecord={(emailHash) =>
+            setSentWaHashes((prev) => ({ ...prev, [emailHash]: true }))
+          }
+          onClose={() => setWaQrTargets(null)}
         />
       )}
     </section>
