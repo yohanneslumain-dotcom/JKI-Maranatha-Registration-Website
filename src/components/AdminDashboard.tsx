@@ -199,6 +199,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [sheetStatusMsg, setSheetStatusMsg] = useState<{
     type: 'success' | 'error';
     text: string;
+    consoleUrl?: string;
+    consoleLabel?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -254,15 +256,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       })
       .catch((err) => {
         if (cancelled) return;
-        if (err instanceof SheetsAuthError) {
-          clearCachedAccessToken();
-          setSheetsToken(null);
-        } else {
-          setSheetStatusMsg({
-            type: 'error',
-            text: err instanceof Error ? err.message : 'Gagal membaca metadata Google Sheet.',
-          });
-        }
+        setSheetPreview(null);
+        setSheetStatusMsg({
+          type: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Gagal membaca metadata Google Sheet.',
+        });
       })
       .finally(() => {
         if (!cancelled) setLoadingSheet(false);
@@ -313,6 +314,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       setSheetStatusMsg({
         type: 'error',
         text: formatted.message,
+        consoleUrl: formatted.consoleUrl,
+        consoleLabel: formatted.consoleLabel,
       });
       if (rethrowOnError) {
         throw new Error(formatted.message);
@@ -746,7 +749,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             ) : (
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             )}
-            <span>{sheetStatusMsg.text}</span>
+            <div className="space-y-1.5">
+              <p>{sheetStatusMsg.text}</p>
+              {sheetStatusMsg.consoleUrl && (
+                <a
+                  href={sheetStatusMsg.consoleUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold underline underline-offset-4 hover:text-[#7F1D1D]"
+                >
+                  <span>{sheetStatusMsg.consoleLabel || 'Buka Pengaturan di Console'}</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </a>
+              )}
+            </div>
           </div>
         )}
       </div>

@@ -198,16 +198,22 @@ export function buildQrTicketMimeMessage(
   return parts.join('\r\n');
 }
 
-async function parseGmailError(res: Response): Promise<string> {
+async function parseGmailError(res: Response): Promise<{ message: string; reason: string }> {
   try {
     const body = await res.json();
     if (body?.error?.message) {
-      return String(body.error.message);
+      const reason = String(
+        body?.error?.details?.[0]?.reason ||
+          body?.error?.errors?.[0]?.reason ||
+          body?.error?.status ||
+          ''
+      );
+      return { message: String(body.error.message), reason };
     }
   } catch {
     // ignore json parse error
   }
-  return `Gagal mengirim email melalui Gmail (HTTP ${res.status}).`;
+  return { message: `Gagal mengirim email melalui Gmail (HTTP ${res.status}).`, reason: '' };
 }
 
 export async function sendQrTicketEmail(
@@ -237,11 +243,25 @@ export async function sendQrTicketEmail(
     body: JSON.stringify({ raw }),
   });
 
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     throw new GmailAuthError();
   }
 
   if (!res.ok) {
-    throw new Error(await parseGmailError(res));
+    const { message, reason } = await parseGmailError(res);
+    if (res.status === 403) {
+      if (
+        reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ||
+        message.toLowerCase().includes('insufficient authentication scopes') ||
+        message.toLowerCase().includes('insufficient permission')
+      ) {
+        throw new GmailAuthError(
+          'Izin kirim Gmail belum dicentang saat masuk dengan Google. Klik "Ganti Akun Google" lalu pastikan kotak izin mengirim email via Gmail dicentang.'
+        );
+      }
+      throw new Error(`Gmail menolak pengiriman (403): ${message}`);
+    }
+    throw new Error(message);
   }
 }
+

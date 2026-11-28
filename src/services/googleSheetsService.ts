@@ -24,16 +24,42 @@ export class SheetsAuthError extends Error {
   }
 }
 
-async function parseGoogleApiError(res: Response): Promise<string> {
+async function parseGoogleApiError(res: Response): Promise<{ message: string; reason: string }> {
   try {
     const body = await res.json();
     if (body?.error?.message) {
-      return String(body.error.message);
+      const reason = String(
+        body?.error?.details?.[0]?.reason ||
+          body?.error?.errors?.[0]?.reason ||
+          body?.error?.status ||
+          ''
+      );
+      return { message: String(body.error.message), reason };
     }
   } catch {
     // ignore JSON parse failure
   }
-  return `Permintaan Google Sheets gagal (HTTP ${res.status}).`;
+  return { message: `Permintaan Google Sheets gagal (HTTP ${res.status}).`, reason: '' };
+}
+
+async function throwSheetsResponseError(res: Response): Promise<never> {
+  if (res.status === 401) {
+    throw new SheetsAuthError();
+  }
+  const { message, reason } = await parseGoogleApiError(res);
+  if (res.status === 403) {
+    if (reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' || message.toLowerCase().includes('insufficient authentication scopes')) {
+      throw new SheetsAuthError(
+        'Izin akses Google Sheets belum dicentang saat login Google. Klik "Ganti Akun" lalu centang izin Google Sheets (atau langsung gunakan tombol Kirim QR ke Email).'
+      );
+    }
+    if (message.toLowerCase().includes('caller does not have permission')) {
+      throw new Error(
+        'Akun Google yang masuk belum diberi akses ke Google Sheet "Natal 2026 JKI Maranatha". Bagikan Sheet tersebut ke akun ini sebagai Editor jika ingin sinkronisasi Sheet (kirim email QR tetap bisa digunakan).'
+      );
+    }
+  }
+  throw new Error(message);
 }
 
 export async function fetchSpreadsheetMeta(
@@ -48,11 +74,8 @@ export async function fetchSpreadsheetMeta(
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
-  if (res.status === 401 || res.status === 403) {
-    throw new SheetsAuthError();
-  }
   if (!res.ok) {
-    throw new Error(await parseGoogleApiError(res));
+    await throwSheetsResponseError(res);
   }
 
   const data = await res.json();
@@ -83,11 +106,8 @@ export async function readSheetPreview(
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
-  if (res.status === 401 || res.status === 403) {
-    throw new SheetsAuthError();
-  }
   if (!res.ok) {
-    throw new Error(await parseGoogleApiError(res));
+    await throwSheetsResponseError(res);
   }
 
   const data = await res.json();
@@ -123,11 +143,8 @@ export async function syncRegistrationsToGoogleSheet(
     },
   });
 
-  if (clearRes.status === 401 || clearRes.status === 403) {
-    throw new SheetsAuthError();
-  }
   if (!clearRes.ok) {
-    throw new Error(await parseGoogleApiError(clearRes));
+    await throwSheetsResponseError(clearRes);
   }
 
   const writeRange = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1'));
@@ -148,11 +165,8 @@ export async function syncRegistrationsToGoogleSheet(
     }),
   });
 
-  if (writeRes.status === 401 || writeRes.status === 403) {
-    throw new SheetsAuthError();
-  }
   if (!writeRes.ok) {
-    throw new Error(await parseGoogleApiError(writeRes));
+    await throwSheetsResponseError(writeRes);
   }
 
   return {
@@ -160,3 +174,4 @@ export async function syncRegistrationsToGoogleSheet(
     syncedRows: records.length,
   };
 }
+
