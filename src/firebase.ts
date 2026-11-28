@@ -10,7 +10,7 @@ import {
   User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import workspaceOAuthConfig from './workspaceOAuthConfig.json';
+import workspaceOAuthConfig from '../firebase-applet-config.json';
 import { COMMITTEE_PORTAL_EMAIL } from './constants/eventConfig';
 
 export const SCOPES = [

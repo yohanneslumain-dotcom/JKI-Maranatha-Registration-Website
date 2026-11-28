@@ -21,6 +21,7 @@ import {
 import { EmailQrModal } from './EmailQrModal';
 import { QrCheckInModal } from './QrCheckInModal';
 import { TicketQrModal } from './TicketQrModal';
+import workspaceOAuthConfig from '../../firebase-applet-config.json';
 import {
   auth,
   clearCachedAccessToken,
@@ -293,26 +294,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     }
   };
 
-  const handleConnectWorkspace = async (): Promise<string | null> => {
+  const handleConnectWorkspace = async (rethrowOnError = false): Promise<string | null> => {
     setSheetStatusMsg(null);
     try {
       const res = await signInWithGoogleWorkspace();
       if (!res.accessToken) {
-        setSheetStatusMsg({
-          type: 'error',
-          text: 'Izin akses Google Workspace tidak diberikan. Pastikan Anda mencentang izin Google Sheets / Gmail saat masuk.',
-        });
+        const msg =
+          'Izin akses Google Workspace tidak diberikan. Pastikan Anda mencentang izin Google Sheets / Gmail saat masuk.';
+        setSheetStatusMsg({ type: 'error', text: msg });
+        if (rethrowOnError) throw new Error(msg);
         return null;
       }
       setSheetsToken(res.accessToken);
       setWorkspaceEmail(res.email);
       return res.accessToken;
     } catch (err) {
-      const formatted = formatFirebaseAuthError(err, 'gen-lang-client-0651290651');
+      const formatted = formatFirebaseAuthError(err, workspaceOAuthConfig.projectId);
       setSheetStatusMsg({
         type: 'error',
         text: formatted.message,
       });
+      if (rethrowOnError) {
+        throw new Error(formatted.message);
+      }
       return null;
     }
   };
@@ -1055,7 +1059,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
           targets={emailQrTargets}
           accessToken={sheetsToken}
           senderEmail={workspaceEmail}
-          onConnectGoogle={handleConnectWorkspace}
+          onConnectGoogle={() => handleConnectWorkspace(true)}
           onTokenInvalidated={() => {
             clearCachedAccessToken();
             setSheetsToken(null);
