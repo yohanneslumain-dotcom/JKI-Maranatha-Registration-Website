@@ -12,10 +12,13 @@ import {
   Loader2,
   Lock,
   LogOut,
+  QrCode,
   RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
+import { QrCheckInModal } from './QrCheckInModal';
+import { TicketQrModal } from './TicketQrModal';
 import {
   auth,
   clearCachedAccessToken,
@@ -178,6 +181,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [serviceFilter, setServiceFilter] = useState<'all' | ServiceId>('all');
   const [pendingDelete, setPendingDelete] = useState<RegistrationRecord | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [qrPreviewRecord, setQrPreviewRecord] = useState<RegistrationRecord | null>(null);
 
   // Google Sheets Sync & Preview states
   const [sheetPreview, setSheetPreview] = useState<SheetSyncPreview | null>(null);
@@ -302,6 +307,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   };
 
   const handleSignOut = async () => {
+    setShowQrScanner(false);
+    setQrPreviewRecord(null);
     await signOutAdmin();
     setSheetsToken(null);
     setSheetPreview(null);
@@ -579,7 +586,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E6DFD3] mb-8">
         <div>
           <p className="text-xs font-medium tracking-[0.14em] text-[#785927] mb-1">
-            Portal Panitia · {user.email === COMMITTEE_PORTAL_EMAIL ? 'Akses Panitia' : user.email}
+            Portal Panitia · {user.email === COMMITTEE_PORTAL_EMAIL ? 'Akses Panitia' : user.email} · {stats.checkedInSeats} kursi hadir
           </p>
           <h1 className="font-serif text-3xl font-semibold text-[#14362A]">
             Data Pendaftaran Ibadah Natal
@@ -587,6 +594,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            data-testid="open-qr-scanner-btn"
+            onClick={() => setShowQrScanner(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#785927] rounded-lg hover:bg-[#5E451E] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <QrCode className="w-4 h-4" aria-hidden="true" />
+            <span>Scan QR Check-In</span>
+          </button>
+
           <a
             href={GOOGLE_SHEET_CONFIG.spreadsheetUrl}
             target="_blank"
@@ -849,6 +866,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
                         <button
                           type="button"
+                          onClick={() => setQrPreviewRecord(rec)}
+                          aria-label={`Lihat QR Tiket ${rec.fullName}`}
+                          title="Lihat QR Tiket"
+                          className="p-1.5 rounded-lg border border-[#E6DFD3] text-[#14362A] hover:border-[#14362A] cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
                           disabled={busyId === rec.emailHash}
                           onClick={() => setPendingDelete(rec)}
                           aria-label={`Hapus pendaftaran ${rec.fullName}`}
@@ -950,6 +977,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Portal-Only QR Check-In Scanner Modal */}
+      {showQrScanner && (
+        <QrCheckInModal
+          records={records}
+          onClose={() => setShowQrScanner(false)}
+        />
+      )}
+
+      {/* Portal-Only Registrant QR Preview Modal */}
+      {qrPreviewRecord && (
+        <TicketQrModal
+          record={qrPreviewRecord}
+          onClose={() => setQrPreviewRecord(null)}
+        />
       )}
     </section>
   );

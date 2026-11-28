@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import {
   buildGoogleSheetValues,
   buildRegistrationCsv,
+  buildTicketQrPayload,
   calculateQuotaSummary,
   EMAIL_HASH_REGEX,
+  findRegistrationByTicketCode,
   formatSheetRange,
   generateTicketCode,
   hashEmailSha256,
   neutralizeSpreadsheetFormula,
   normalizeEmail,
+  parseScannedTicketCode,
+  RegistrationRecord,
   resizeCompanionsList,
   ServiceQuotaState,
   TICKET_CODE_REGEX,
@@ -257,5 +261,55 @@ test('buildRegistrationCsv prevents cells starting with = when name contains a f
   assert.ok(!dataLine.includes(',='));
   assert.ok(dataLine.includes("'=HYPERLINK("));
   assert.ok(dataLine.includes("'+CMD|calc"));
+});
+
+test('parseScannedTicketCode extracts normalized MRN ticket codes from plain text, URLs, and JSON', () => {
+  assert.equal(buildTicketQrPayload(' mrn-r55wd4 '), 'MRN-R55WD4');
+  assert.equal(parseScannedTicketCode('MRN-R55WD4'), 'MRN-R55WD4');
+  assert.equal(parseScannedTicketCode('  mrn-r55wd4 \n'), 'MRN-R55WD4');
+  assert.equal(
+    parseScannedTicketCode('https://natal.jkimaranatha.org/tiket?code=mrn-xyz789'),
+    'MRN-XYZ789'
+  );
+  assert.equal(
+    parseScannedTicketCode('{"ticketCode":"MRN-ABC234","name":"Budi"}'),
+    'MRN-ABC234'
+  );
+  assert.equal(parseScannedTicketCode('   '), null);
+  assert.equal(parseScannedTicketCode('bukan kode tiket!'), null);
+});
+
+test('findRegistrationByTicketCode locates matching registrant case-insensitively', () => {
+  const sampleRecords: RegistrationRecord[] = [
+    {
+      emailHash: 'a'.repeat(64),
+      email: 'budi@example.com',
+      fullName: 'Budi Santoso',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 2,
+      companions: ['Ani Santoso'],
+      ticketCode: 'MRN-R55WD4',
+      checkedIn: false,
+      createdAtMs: 1766800000000,
+    },
+    {
+      emailHash: 'b'.repeat(64),
+      email: 'clara@example.com',
+      fullName: 'Clara Wijaya',
+      phone: '081299988877',
+      serviceId: 'sore',
+      seatCount: 1,
+      companions: [],
+      ticketCode: 'MRN-XYZ789',
+      checkedIn: true,
+      createdAtMs: 1766800001000,
+    },
+  ];
+
+  const found = findRegistrationByTicketCode(sampleRecords, ' mrn-r55wd4 ');
+  assert.equal(found?.fullName, 'Budi Santoso');
+  assert.equal(findRegistrationByTicketCode(sampleRecords, 'MRN-NOTFND'), null);
+  assert.equal(findRegistrationByTicketCode(sampleRecords, ''), null);
 });
 

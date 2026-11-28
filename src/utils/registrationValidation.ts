@@ -311,3 +311,57 @@ export function buildGoogleSheetValues(records: RegistrationRecord[]): (string |
   return [headers, ...rows];
 }
 
+export function buildTicketQrPayload(ticketCode: string): string {
+  return ticketCode.trim().toUpperCase();
+}
+
+const EMBEDDED_TICKET_REGEX = /MRN-[A-Z0-9]{6}/;
+const FALLBACK_CODE_REGEX = /^[A-Z0-9-]{4,24}$/;
+
+export function parseScannedTicketCode(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+
+  const upper = trimmed.toUpperCase();
+  const embeddedMatch = upper.match(EMBEDDED_TICKET_REGEX);
+  if (embeddedMatch) {
+    return embeddedMatch[0];
+  }
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { ticketCode?: unknown; code?: unknown };
+      const candidate =
+        typeof parsed.ticketCode === 'string'
+          ? parsed.ticketCode
+          : typeof parsed.code === 'string'
+            ? parsed.code
+            : '';
+      const cleaned = candidate.trim().toUpperCase();
+      if (FALLBACK_CODE_REGEX.test(cleaned)) {
+        return cleaned;
+      }
+    } catch {
+      // Ignore malformed JSON and fall through
+    }
+  }
+
+  if (FALLBACK_CODE_REGEX.test(upper)) {
+    return upper;
+  }
+
+  return null;
+}
+
+export function findRegistrationByTicketCode(
+  records: RegistrationRecord[],
+  rawCode: string
+): RegistrationRecord | null {
+  const normalizedCode = parseScannedTicketCode(rawCode);
+  if (!normalizedCode) return null;
+
+  return (
+    records.find((rec) => rec.ticketCode.trim().toUpperCase() === normalizedCode) ?? null
+  );
+}
+

@@ -1,7 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, Printer, RotateCcw } from 'lucide-react';
+import QRCode from 'qrcode';
 import { EVENT_INFO, SERVICES } from '../constants/eventConfig';
-import { RegistrationRecord } from '../utils/registrationValidation';
+import {
+  buildTicketQrPayload,
+  RegistrationRecord,
+} from '../utils/registrationValidation';
 
 interface TicketConfirmationProps {
   record: RegistrationRecord;
@@ -13,7 +17,31 @@ export const TicketConfirmation: React.FC<TicketConfirmationProps> = ({
   onRegisterAnother,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const service = SERVICES[record.serviceId];
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL(buildTicketQrPayload(record.ticketCode), {
+      width: 240,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#14362A',
+        light: '#FFFFFF',
+      },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [record.ticketCode]);
 
   const handleCopySummary = async () => {
     const companionLine =
@@ -85,6 +113,33 @@ export const TicketConfirmation: React.FC<TicketConfirmationProps> = ({
           </div>
 
           <div className="p-6 sm:p-8">
+            {/* Scannable QR Pass Strip */}
+            <div className="mb-6 pb-6 border-b border-[#ECE7DE] flex flex-col sm:flex-row items-center gap-5">
+              <div className="w-32 h-32 sm:w-36 sm:h-36 shrink-0 rounded-xl border border-[#D6CEBE] bg-white p-2 flex items-center justify-center">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`QR Code tiket ${record.ticketCode}`}
+                    data-testid="ticket-qr-image"
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <span className="font-mono text-xs text-[#78716C]">{record.ticketCode}</span>
+                )}
+              </div>
+              <div className="text-center sm:text-left space-y-1.5">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#785927]">
+                  QR Code Check-In Usher
+                </p>
+                <p className="text-sm font-semibold text-[#14362A]">
+                  Tunjukkan QR Code ini saat tiba di pintu masuk gereja
+                </p>
+                <p className="text-xs text-[#57534E] leading-relaxed">
+                  Panitia akan memindai kode ini untuk mencatat kehadiran Anda dan rombongan secara cepat tanpa antre panjang.
+                </p>
+              </div>
+            </div>
+
             <dl className="divide-y divide-[#ECE7DE] text-sm">
               <div className="py-3.5 flex flex-col sm:flex-row sm:justify-between gap-1">
                 <dt className="text-[#78716C]">Nama Pendaftar Utama</dt>
