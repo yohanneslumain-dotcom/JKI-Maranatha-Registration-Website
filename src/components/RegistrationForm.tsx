@@ -161,7 +161,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   const selectedServiceInfo = selectedServiceId ? SERVICES[selectedServiceId] : null;
 
   return (
-    <section id="pendaftaran" className="scroll-mt-16 py-16 lg:py-20 border-b border-[#E6DFD3]">
+    <section id="pendaftaran" className="scroll-mt-16 snap-start py-10 sm:py-14 lg:py-20 border-b border-[#E6DFD3]">
       <div className="max-w-6xl mx-auto px-5 sm:px-8">
         <div className="max-w-2xl mb-10">
           <p className="text-xs font-medium tracking-[0.14em] text-[#785927] mb-2">
