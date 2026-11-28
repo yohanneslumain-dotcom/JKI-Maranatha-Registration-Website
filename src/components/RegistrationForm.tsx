@@ -16,6 +16,7 @@ import {
   QuotaFullError,
   submitChristmasRegistration,
 } from '../services/registrationService';
+import { SessionClosedStamp } from './SessionClosedStamp';
 
 interface RegistrationFormProps {
   quotas: Record<ServiceId, ServiceQuotaState>;
@@ -381,9 +382,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                   return (
                     <label
                       key={service.id}
-                      className={`relative block rounded-lg border p-4 transition-all ${
+                      className={`relative block overflow-hidden rounded-lg border p-4 transition-all ${
                         !isAvailable
-                          ? 'opacity-60 cursor-not-allowed bg-[#F5F5F4] border-[#E7E5E4]'
+                          ? 'cursor-not-allowed bg-[#F5F5F4] border-[#E7E5E4]'
                           : checked
                             ? 'border-[#14362A] bg-[#14362A]/[0.04] ring-1 ring-[#14362A] cursor-pointer'
                             : 'border-[#D6CEBE] bg-white hover:border-[#14362A]/60 cursor-pointer'
@@ -404,34 +405,46 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                         className="sr-only"
                       />
 
-                      <div className="flex items-start justify-between gap-3 mb-1.5">
-                        <div>
-                          <span className="block text-xs font-medium text-[#78716C]">
-                            {service.code} · {EVENT_INFO.dateDisplay}
-                          </span>
-                          <span className="block font-serif text-lg font-semibold text-[#1C1917] mt-0.5">
-                            {service.id === 'pagi' ? 'Pagi (08.00 WIB)' : 'Sore (17.00 WIB)'}
-                          </span>
+                      <div className={!isAvailable ? 'opacity-60 pr-28 sm:pr-32' : ''}>
+                        <div className="flex items-start justify-between gap-3 mb-1.5">
+                          <div>
+                            <span className="block text-xs font-medium text-[#78716C]">
+                              {service.code} · {EVENT_INFO.dateDisplay}
+                            </span>
+                            <span className="block font-serif text-lg font-semibold text-[#1C1917] mt-0.5">
+                              {service.id === 'pagi' ? 'Pagi (08.00 WIB)' : 'Sore (17.00 WIB)'}
+                            </span>
+                          </div>
+                          {isAvailable && (
+                            <span
+                              aria-hidden="true"
+                              className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
+                                checked
+                                  ? 'bg-[#14362A] border-[#14362A] text-white'
+                                  : 'border-[#A8A29E] bg-white'
+                              }`}
+                            >
+                              {checked && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                            </span>
+                          )}
                         </div>
-                        <span
-                          aria-hidden="true"
-                          className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
-                            checked
-                              ? 'bg-[#14362A] border-[#14362A] text-white'
-                              : 'border-[#A8A29E] bg-white'
-                          }`}
-                        >
-                          {checked && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
-                        </span>
+
+                        <p className="text-xs text-[#57534E] tabular-nums">
+                          {isFull
+                            ? `Kuota ${quota.capacity} kursi penuh · Ditutup otomatis`
+                            : !quota.isOpen
+                              ? 'Pendaftaran ditutup'
+                              : `Tersedia ${remaining} dari ${quota.capacity} kursi`}
+                        </p>
                       </div>
 
-                      <p className="text-xs text-[#57534E] tabular-nums">
-                        {isFull
-                          ? `Kuota ${quota.capacity} kursi penuh · Ditutup otomatis`
-                          : !quota.isOpen
-                            ? 'Pendaftaran ditutup'
-                            : `Tersedia ${remaining} dari ${quota.capacity} kursi`}
-                      </p>
+                      {!isAvailable && (
+                        <SessionClosedStamp
+                          reason={isFull ? 'full' : 'closed'}
+                          size="sm"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 opacity-95"
+                        />
+                      )}
                     </label>
                   );
                 })}

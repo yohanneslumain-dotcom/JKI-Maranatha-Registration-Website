@@ -7,6 +7,7 @@ import {
   ServiceId,
 } from '../constants/eventConfig';
 import { calculateQuotaSummary, ServiceQuotaState } from '../utils/registrationValidation';
+import { SessionClosedStamp } from './SessionClosedStamp';
 
 interface HeroSectionProps {
   quotas: Record<ServiceId, ServiceQuotaState>;
@@ -258,7 +259,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                     isSelected ? 'border-[#14362A] ring-1 ring-[#14362A]' : 'border-[#E6DFD3]'
                   }`}
                 >
-                  <div className="h-24 sm:h-auto sm:aspect-[16/9] w-full overflow-hidden bg-[#14362A]">
+                  <div className="relative h-24 sm:h-auto sm:aspect-[16/9] w-full overflow-hidden bg-[#14362A]">
                     {!serviceImgErrors[service.id] ? (
                       <img
                         src={service.imageUrl}
@@ -267,11 +268,23 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                         onError={() =>
                           setServiceImgErrors((prev) => ({ ...prev, [service.id]: true }))
                         }
-                        className="w-full h-full object-cover"
+                        className={`w-full h-full object-cover transition-all duration-300 ${
+                          !isAvailable ? 'opacity-55 grayscale-[35%]' : ''
+                        }`}
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-[#14362A] text-[#FAF8F4] font-serif text-xl">
+                      <div
+                        className={`w-full h-full flex items-center justify-center bg-[#14362A] text-[#FAF8F4] font-serif text-xl ${
+                          !isAvailable ? 'opacity-55' : ''
+                        }`}
+                      >
                         {service.title}
+                      </div>
+                    )}
+
+                    {!isAvailable && (
+                      <div className="absolute inset-0 bg-[#FAF8F4]/35 flex items-center justify-center p-2 pointer-events-none">
+                        <SessionClosedStamp reason={isFull ? 'full' : 'closed'} />
                       </div>
                     )}
                   </div>
