@@ -6,6 +6,7 @@ import {
   AuthVerificationError,
   verifyAdminRequest,
 } from './server/firebaseJwtVerifier.ts';
+import { googleSheetSyncWorker } from './server/googleSheetSyncWorker.ts';
 import { whatsappBotManager } from './server/whatsappBotManager.ts';
 import { validateWhatsAppTicketPayload } from './src/utils/whatsappFormatting.ts';
 
@@ -148,6 +149,46 @@ async function bootstrapServer() {
 
   app.use('/api/whatsapp', waRouter);
 
+  const sheetsRouter = express.Router();
+  sheetsRouter.use(rejectCrossOriginApiRequests);
+  sheetsRouter.use((req, res, next) => {
+    void requireCommitteeAdmin(req, res, next);
+  });
+
+  sheetsRouter.get('/sync-status', (_req: Request, res: Response) => {
+    res.json(googleSheetSyncWorker.getStatus());
+  });
+
+  sheetsRouter.post('/sync-now', async (_req: Request, res: Response) => {
+    try {
+      const snapshot = await googleSheetSyncWorker.syncNow();
+      res.json(snapshot);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menarik data terbaru dari Google Sheet.',
+      });
+    }
+  });
+
+  sheetsRouter.get('/raw-rows', async (_req: Request, res: Response) => {
+    try {
+      const rows = await googleSheetSyncWorker.fetchRawSheetRows();
+      res.json({ rows });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal membaca isi Google Sheet.',
+      });
+    }
+  });
+
+  app.use('/api/sheets', sheetsRouter);
+
   // Guard unknown /api/* routes before SPA fallback
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
@@ -170,6 +211,7 @@ async function bootstrapServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server JKI Maranatha berjalan di http://0.0.0.0:${PORT}`);
     void whatsappBotManager.restoreExistingSessionIfPresent();
+    googleSheetSyncWorker.startBackgroundAutoSync();
   });
 }
 

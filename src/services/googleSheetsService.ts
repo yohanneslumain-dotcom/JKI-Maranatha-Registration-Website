@@ -1,9 +1,14 @@
+import { auth } from '../firebase';
 import { GOOGLE_SHEET_CONFIG } from '../constants/eventConfig';
+import { parseAllSheetRows } from '../utils/googleSheetImport';
 import {
   buildGoogleSheetValues,
   formatSheetRange,
+  hashEmailSha256,
+  normalizeEmail,
   RegistrationRecord,
 } from '../utils/registrationValidation';
+import { DuplicateEmailError, QuotaFullError, submitChristmasRegistration } from './registrationService';
 
 export interface SpreadsheetMeta {
   spreadsheetId: string;
@@ -17,10 +22,29 @@ export interface SheetSyncPreview {
   rows: string[][];
 }
 
+export interface ServerSheetSyncStatus {
+  status: 'idle' | 'syncing' | 'ok' | 'error';
+  lastSyncAtMs: number | null;
+  lastImportedCount: number;
+  totalImportedSinceStart: number;
+  totalSheetRows: number;
+  skippedExistingCount: number;
+  failedRowCount: number;
+  lastError: string | null;
+  autoSyncIntervalSeconds: number;
+}
+
 export class SheetsAuthError extends Error {
   constructor(message = 'Sesi akses Google Sheets berakhir. Silakan masuk ulang dengan Google.') {
     super(message);
     this.name = 'SheetsAuthError';
+  }
+}
+
+export class SheetServerUnavailableError extends Error {
+  constructor(message = 'Endpoint sinkronisasi server tidak tersedia di host ini.') {
+    super(message);
+    this.name = 'SheetServerUnavailableError';
   }
 }
 
@@ -97,7 +121,7 @@ export async function readSheetPreview(
   spreadsheetId: string = GOOGLE_SHEET_CONFIG.spreadsheetId
 ): Promise<SheetSyncPreview> {
   const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
-  const range = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1:J500'));
+  const range = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1:J2000'));
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
   )}/values/${range}`;
@@ -172,6 +196,99 @@ export async function syncRegistrationsToGoogleSheet(
   return {
     meta,
     syncedRows: records.length,
+  };
+}
+
+async function requestSheetServerApi<T>(path: string, method: 'GET' | 'POST'): Promise<T> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Silakan masuk ke Portal Panitia terlebih dahulu.');
+  }
+  const idToken = await user.getIdToken();
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+    });
+  } catch {
+    throw new SheetServerUnavailableError();
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new SheetServerUnavailableError();
+  }
+
+  const body = (await res.json()) as { error?: string } & T;
+  if (!res.ok) {
+    throw new Error(body.error || `Gagal sinkronisasi server (HTTP ${res.status}).`);
+  }
+
+  return body;
+}
+
+export function getServerSheetSyncStatus(): Promise<ServerSheetSyncStatus> {
+  return requestSheetServerApi<ServerSheetSyncStatus>('/api/sheets/sync-status', 'GET');
+}
+
+export function triggerServerSheetSyncNow(): Promise<ServerSheetSyncStatus> {
+  return requestSheetServerApi<ServerSheetSyncStatus>('/api/sheets/sync-now', 'POST');
+}
+
+export async function importNewRowsFromSheetValues(
+  rows: string[][],
+  existingRecords: RegistrationRecord[]
+): Promise<{ importedCount: number; skippedCount: number; totalSheetRows: number }> {
+  const parsed = await parseAllSheetRows(rows);
+  const existingHashes = new Set(existingRecords.map((r) => r.emailHash));
+  const existingEmailNamePairs = new Set(
+    existingRecords.map(
+      (r) => `${normalizeEmail(r.email)}|${r.fullName.trim().toLowerCase()}`
+    )
+  );
+
+  let importedCount = 0;
+  let skippedCount = 0;
+
+  for (const item of parsed) {
+    const emailHash = await hashEmailSha256(item.email);
+    const pairKey = `${normalizeEmail(item.email)}|${item.fullName.trim().toLowerCase()}`;
+
+    if (existingHashes.has(emailHash) || existingEmailNamePairs.has(pairKey)) {
+      skippedCount += 1;
+      continue;
+    }
+
+    try {
+      await submitChristmasRegistration({
+        fullName: item.fullName,
+        email: item.email,
+        phone: item.phone,
+        serviceId: item.serviceId,
+        seatCount: item.seatCount,
+        companions: item.companions,
+      });
+      existingHashes.add(emailHash);
+      existingEmailNamePairs.add(pairKey);
+      importedCount += 1;
+    } catch (err) {
+      if (err instanceof DuplicateEmailError || err instanceof QuotaFullError) {
+        skippedCount += 1;
+      } else {
+        skippedCount += 1;
+      }
+    }
+  }
+
+  return {
+    importedCount,
+    skippedCount,
+    totalSheetRows: parsed.length,
   };
 }
 

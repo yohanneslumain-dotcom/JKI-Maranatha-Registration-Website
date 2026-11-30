@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Circle,
   Download,
+  DownloadCloud,
   ExternalLink,
   Eye,
   EyeOff,
@@ -48,10 +49,15 @@ import {
   updateServiceQuotaAdmin,
 } from '../services/registrationService';
 import {
+  getServerSheetSyncStatus,
+  importNewRowsFromSheetValues,
   readSheetPreview,
+  ServerSheetSyncStatus,
   SheetsAuthError,
+  SheetServerUnavailableError,
   SheetSyncPreview,
   syncRegistrationsToGoogleSheet,
+  triggerServerSheetSyncNow,
 } from '../services/googleSheetsService';
 import {
   buildRegistrationCsv,
@@ -201,6 +207,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [sheetPreview, setSheetPreview] = useState<SheetSyncPreview | null>(null);
   const [loadingSheet, setLoadingSheet] = useState(false);
   const [syncingSheet, setSyncingSheet] = useState(false);
+  const [pullingSheet, setPullingSheet] = useState(false);
+  const [serverSheetSync, setServerSheetSync] = useState<ServerSheetSyncStatus | null>(null);
+  const [serverSyncSupported, setServerSyncSupported] = useState(true);
   const [showSyncConfirm, setShowSyncConfirm] = useState(false);
   const [sheetStatusMsg, setSheetStatusMsg] = useState<{
     type: 'success' | 'error';
@@ -212,6 +221,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     pagi: false,
     sore: false,
   });
+  const recordsRef = useRef<RegistrationRecord[]>([]);
+  recordsRef.current = records;
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -304,6 +315,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       cancelled = true;
     };
   }, [sheetsToken, user, permissionDenied]);
+
+  useEffect(() => {
+    if (!authReady || !user || permissionDenied) return;
+
+    let cancelled = false;
+    const pollStatus = async () => {
+      try {
+        const status = await getServerSheetSyncStatus();
+        if (!cancelled) {
+          setServerSheetSync(status);
+          setServerSyncSupported(true);
+        }
+      } catch (err) {
+        if (err instanceof SheetServerUnavailableError) {
+          if (!cancelled) setServerSyncSupported(false);
+          if (sheetsToken && !loadingRecords) {
+            try {
+              const preview = await readSheetPreview(sheetsToken);
+              if (!cancelled) {
+                setSheetPreview(preview);
+                await importNewRowsFromSheetValues(preview.rows, recordsRef.current);
+              }
+            } catch {
+              // Ignore silent background fallback errors
+            }
+          }
+        }
+      }
+    };
+
+    void pollStatus();
+    const timer = window.setInterval(() => {
+      void pollStatus();
+    }, 30_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authReady, user, permissionDenied, sheetsToken, loadingRecords]);
 
   const handlePasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -423,6 +474,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       }
     } finally {
       setSyncingSheet(false);
+    }
+  };
+
+  const handlePullFromGoogleSheet = async () => {
+    setPullingSheet(true);
+    setSheetStatusMsg(null);
+    try {
+      const snapshot = await triggerServerSheetSyncNow();
+      setServerSheetSync(snapshot);
+      setServerSyncSupported(true);
+      if (snapshot.lastError) {
+        setSheetStatusMsg({
+          type: 'error',
+          text: snapshot.lastError,
+        });
+      } else {
+        setSheetStatusMsg({
+          type: 'success',
+          text:
+            snapshot.lastImportedCount > 0
+              ? `Berhasil menarik ${snapshot.lastImportedCount} pendaftar baru dari Google Sheet (${snapshot.totalSheetRows} total baris di Sheet).`
+              : `Data sudah terbaru (${snapshot.totalSheetRows} baris di Google Sheet, tidak ada baris baru yang belum masuk).`,
+        });
+      }
+    } catch (err) {
+      if (err instanceof SheetServerUnavailableError) {
+        setServerSyncSupported(false);
+        if (!sheetsToken) {
+          setSheetStatusMsg({
+            type: 'error',
+            text: 'Untuk menarik data dari Google Sheet di host statis, klik "Sign in with Google" terlebih dahulu lalu klik "Tarik Data dari Sheet".',
+          });
+        } else {
+          try {
+            const preview = await readSheetPreview(sheetsToken);
+            setSheetPreview(preview);
+            const result = await importNewRowsFromSheetValues(preview.rows, records);
+            setSheetStatusMsg({
+              type: 'success',
+              text:
+                result.importedCount > 0
+                  ? `Berhasil menarik ${result.importedCount} pendaftar baru dari Google Sheet (${result.totalSheetRows} total baris).`
+                  : `Data sudah sinkron (${result.totalSheetRows} baris di Google Sheet, belum ada data baru).`,
+            });
+          } catch (fallbackErr) {
+            setSheetStatusMsg({
+              type: 'error',
+              text:
+                fallbackErr instanceof Error
+                  ? fallbackErr.message
+                  : 'Gagal menarik data dari Google Sheet.',
+            });
+          }
+        }
+      } else {
+        setSheetStatusMsg({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Gagal menarik data dari Google Sheet.',
+        });
+      }
+    } finally {
+      setPullingSheet(false);
     }
   };
 
@@ -710,6 +823,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                 Akun Google terhubung: <strong className="text-[#1C1917]">{workspaceEmail}</strong>
               </p>
             )}
+            {serverSyncSupported && serverSheetSync && (
+              <p className="text-xs text-[#14362A] tabular-nums">
+                Auto-update dari Google Sheet aktif (tiap {serverSheetSync.autoSyncIntervalSeconds} dtk) ·{' '}
+                <strong className="text-[#1C1917]">{serverSheetSync.totalSheetRows} baris</strong> di Sheet
+                {serverSheetSync.lastSyncAtMs
+                  ? ` · Terakhir dicek ${new Date(serverSheetSync.lastSyncAtMs).toLocaleTimeString('id-ID')}`
+                  : ''}
+                {serverSheetSync.totalImportedSinceStart > 0
+                  ? ` · +${serverSheetSync.totalImportedSinceStart} baru masuk`
+                  : ''}
+              </p>
+            )}
             {sheetPreview && (
               <p className="text-xs text-[#78716C] tabular-nums">
                 Tab aktif: <strong className="text-[#1C1917]">{sheetPreview.meta.firstSheetTitle}</strong> ·{' '}
@@ -719,6 +844,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              data-testid="pull-sheet-now-btn"
+              disabled={pullingSheet || loadingRecords}
+              onClick={() => void handlePullFromGoogleSheet()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#14362A] bg-[#FAF8F4] border border-[#14362A] rounded-lg hover:bg-[#ECE7DE] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <DownloadCloud
+                className={`w-4 h-4 ${pullingSheet ? 'animate-pulse' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{pullingSheet ? 'Menarik Data...' : 'Tarik Data dari Sheet'}</span>
+            </button>
+
             <button
               type="button"
               data-testid="open-wa-qr-btn"
