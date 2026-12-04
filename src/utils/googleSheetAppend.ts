@@ -171,4 +171,3 @@ export function buildAppendRangeA1(rows: string[][], headerRow: string[]): strin
   const lastCol = columnIndexToA1Letter(colCount - 1);
   return `A${lastRow}:${lastCol}${lastRow}`;
 }
-

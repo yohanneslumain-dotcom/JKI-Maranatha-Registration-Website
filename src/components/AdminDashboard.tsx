@@ -55,6 +55,7 @@ import {
   importNewRowsFromSheetValues,
   readSheetPreview,
   ServerSheetSyncStatus,
+  SheetsApiDisabledError,
   SheetsAuthError,
   SheetServerUnavailableError,
   SheetSyncPreview,
@@ -309,6 +310,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             err instanceof Error
               ? err.message
               : 'Gagal membaca metadata Google Sheet.',
+          consoleUrl: err instanceof SheetsApiDisabledError ? err.activationUrl : undefined,
+          consoleLabel:
+            err instanceof SheetsApiDisabledError
+              ? 'Aktifkan Google Sheets API di Google Cloud Console'
+              : undefined,
         });
       })
       .finally(() => {
@@ -472,6 +478,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         setSheetStatusMsg({
           type: 'error',
           text: err instanceof Error ? err.message : 'Gagal memuat isi Google Sheet.',
+          consoleUrl: err instanceof SheetsApiDisabledError ? err.activationUrl : undefined,
+          consoleLabel:
+            err instanceof SheetsApiDisabledError
+              ? 'Aktifkan Google Sheets API di Google Cloud Console'
+              : undefined,
         });
       }
     } finally {
@@ -509,6 +520,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         setSheetStatusMsg({
           type: 'error',
           text: err instanceof Error ? err.message : 'Gagal menambahkan data baru ke Google Sheet.',
+          consoleUrl: err instanceof SheetsApiDisabledError ? err.activationUrl : undefined,
+          consoleLabel:
+            err instanceof SheetsApiDisabledError
+              ? 'Aktifkan Google Sheets API di Google Cloud Console'
+              : undefined,
         });
       }
     } finally {

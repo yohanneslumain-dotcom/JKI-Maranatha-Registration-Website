@@ -45,6 +45,15 @@ export class SheetsAuthError extends Error {
   }
 }
 
+export class SheetsApiDisabledError extends Error {
+  public readonly activationUrl?: string;
+  constructor(message: string, activationUrl?: string) {
+    super(message);
+    this.name = 'SheetsApiDisabledError';
+    this.activationUrl = activationUrl;
+  }
+}
+
 export class SheetServerUnavailableError extends Error {
   constructor(message = 'Endpoint sinkronisasi server tidak tersedia di host ini.') {
     super(message);
@@ -52,17 +61,36 @@ export class SheetServerUnavailableError extends Error {
   }
 }
 
-async function parseGoogleApiError(res: Response): Promise<{ message: string; reason: string }> {
+async function parseGoogleApiError(res: Response): Promise<{
+  message: string;
+  reason: string;
+  activationUrl?: string;
+}> {
   try {
     const body = await res.json();
     if (body?.error?.message) {
+      const details = Array.isArray(body?.error?.details) ? body.error.details : [];
       const reason = String(
-        body?.error?.details?.[0]?.reason ||
+        details[0]?.reason ||
           body?.error?.errors?.[0]?.reason ||
           body?.error?.status ||
           ''
       );
-      return { message: String(body.error.message), reason };
+      let activationUrl: string | undefined;
+      for (const d of details) {
+        const metaUrl = d?.metadata?.activationUrl;
+        if (typeof metaUrl === 'string' && metaUrl.startsWith('https://')) {
+          activationUrl = metaUrl;
+          break;
+        }
+      }
+      if (!activationUrl) {
+        const match = String(body.error.message).match(
+          /https:\/\/console\.(?:developers|cloud)\.google\.com\/apis\/api\/sheets\.googleapis\.com[^\s)]*/i
+        );
+        if (match) activationUrl = match[0];
+      }
+      return { message: String(body.error.message), reason, activationUrl };
     }
   } catch {
     // ignore JSON parse failure
@@ -74,8 +102,18 @@ async function throwSheetsResponseError(res: Response): Promise<never> {
   if (res.status === 401) {
     throw new SheetsAuthError();
   }
-  const { message, reason } = await parseGoogleApiError(res);
+  const { message, reason, activationUrl } = await parseGoogleApiError(res);
   if (res.status === 403) {
+    if (
+      reason === 'SERVICE_DISABLED' ||
+      message.toLowerCase().includes('has not been used in project') ||
+      message.toLowerCase().includes('it is disabled')
+    ) {
+      throw new SheetsApiDisabledError(
+        'Google Sheets API baru saja diaktifkan atau masih menunggu propagasi di Google Cloud. Tunggu 1–2 menit lalu klik "Muat Status Sheet", atau buka tautan Console di bawah untuk memastikan statusnya aktif.',
+        activationUrl
+      );
+    }
     if (reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' || message.toLowerCase().includes('insufficient authentication scopes')) {
       throw new SheetsAuthError(
         'Izin akses Google Sheets belum dicentang saat login Google. Klik "Ganti Akun" lalu centang izin Google Sheets (atau langsung gunakan tombol Kirim QR ke Email).'
