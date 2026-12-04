@@ -7,6 +7,7 @@ import {
   verifyAdminRequest,
 } from './server/firebaseJwtVerifier.ts';
 import { googleSheetSyncWorker } from './server/googleSheetSyncWorker.ts';
+import { nameRegistryStore } from './server/nameRegistryStore.ts';
 import { whatsappBotManager } from './server/whatsappBotManager.ts';
 import { validateWhatsAppTicketPayload } from './src/utils/whatsappFormatting.ts';
 
@@ -189,6 +190,94 @@ async function bootstrapServer() {
 
   app.use('/api/sheets', sheetsRouter);
 
+  const registrationNamesRouter = express.Router();
+  registrationNamesRouter.use(rejectCrossOriginApiRequests);
+
+  registrationNamesRouter.post('/check-names', async (req: Request, res: Response) => {
+    const body = req.body as { fullName?: unknown; companions?: unknown };
+    const fullName = typeof body?.fullName === 'string' ? body.fullName.slice(0, 120) : '';
+    const rawCompanions = Array.isArray(body?.companions) ? body.companions.slice(0, 4) : [];
+    const companions = rawCompanions.map((item) =>
+      typeof item === 'string' ? item.slice(0, 120) : ''
+    );
+
+    try {
+      const sheetStatus = googleSheetSyncWorker.getStatus();
+      if (sheetStatus.lastSyncAtMs === null) {
+        await googleSheetSyncWorker.syncNow().catch(() => undefined);
+      }
+      const conflicts = await nameRegistryStore.checkConflicts({ fullName, companions });
+      res.json({ conflicts });
+    } catch {
+      res.status(500).json({ error: 'Gagal memeriksa ketersediaan nama.' });
+    }
+  });
+
+  registrationNamesRouter.post('/commit-names', async (req: Request, res: Response) => {
+    const body = req.body as {
+      emailHash?: unknown;
+      fullName?: unknown;
+      companions?: unknown;
+    };
+    const emailHash = typeof body?.emailHash === 'string' ? body.emailHash.trim() : '';
+    const fullName = typeof body?.fullName === 'string' ? body.fullName.trim().slice(0, 120) : '';
+    const rawCompanions = Array.isArray(body?.companions) ? body.companions.slice(0, 4) : [];
+    const companions = rawCompanions
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim().slice(0, 120))
+      .filter((item) => item.length >= 2);
+
+    if (!/^[a-f0-9]{64}$/i.test(emailHash) || fullName.length < 2) {
+      res.status(400).json({ error: 'Payload pendaftaran nama tidak valid.' });
+      return;
+    }
+
+    const ok = await nameRegistryStore.verifyAndCommitRegistration({
+      emailHash,
+      fullName,
+      companions,
+    });
+    if (!ok) {
+      res.status(403).json({ error: 'Pendaftaran belum terverifikasi di database.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  registrationNamesRouter.post(
+    '/sync-name-index',
+    (req, res, next) => {
+      void requireCommitteeAdmin(req, res, next);
+    },
+    async (req: Request, res: Response) => {
+      const body = req.body as { records?: unknown };
+      if (!Array.isArray(body?.records)) {
+        res.status(400).json({ error: 'Daftar records tidak valid.' });
+        return;
+      }
+
+      const sanitized = body.records.slice(0, 2500).map((item) => {
+        const rec = (item && typeof item === 'object' ? item : {}) as {
+          emailHash?: unknown;
+          fullName?: unknown;
+          companions?: unknown;
+        };
+        return {
+          emailHash: typeof rec.emailHash === 'string' ? rec.emailHash : '',
+          fullName: typeof rec.fullName === 'string' ? rec.fullName : '',
+          companions: Array.isArray(rec.companions)
+            ? rec.companions.filter((c): c is string => typeof c === 'string').slice(0, 4)
+            : [],
+        };
+      });
+
+      const count = await nameRegistryStore.syncFromAdminRecords(sanitized);
+      res.json({ ok: true, count });
+    }
+  );
+
+  app.use('/api/registrations', registrationNamesRouter);
+
   // Guard unknown /api/* routes before SPA fallback
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
@@ -211,6 +300,7 @@ async function bootstrapServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server JKI Maranatha berjalan di http://0.0.0.0:${PORT}`);
     void whatsappBotManager.restoreExistingSessionIfPresent();
+    void nameRegistryStore.ensureLoaded();
     googleSheetSyncWorker.startBackgroundAutoSync();
   });
 }

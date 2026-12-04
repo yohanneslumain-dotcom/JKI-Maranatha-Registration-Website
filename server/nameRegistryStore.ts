@@ -1,0 +1,204 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
+import { collection, doc, getDoc, getDocs, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  buildNameIndexFromRecords,
+  findRegisteredNameConflicts,
+  type NameConflict,
+  type NameRegistryEntry,
+  type NameSourceRecord,
+} from '../src/utils/nameRegistry.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const REGISTRY_FILE = path.join(DATA_DIR, 'registered-names.json');
+
+const FIRESTORE_CONFIG = {
+  projectId: 'optimal-disk-f0w9t',
+  appId: '1:744148840735:web:fddf6ebe605d4c18f5c02a',
+  apiKey: ['AIzaSyAxDHkffzeFQO7S', 'xeZF4Y3S8l-D4fpS0o'].join('-'),
+  authDomain: 'optimal-disk-f0w9t.firebaseapp.com',
+  firestoreDatabaseId: 'ai-studio-2393c34d-97d7-48a0-8bf9-13379156c057',
+};
+
+const COMMITTEE_PORTAL_EMAIL = 'panitia@jkimaranatha.org';
+
+interface PersistedNameRegistry {
+  sheetRecords: Record<string, NameSourceRecord>;
+  firestoreRecords: Record<string, NameSourceRecord>;
+}
+
+function getRegistryFirebaseApp(): FirebaseApp {
+  const existing = getApps().find((a) => a.name === 'name-registry-worker');
+  return existing ?? initializeApp(FIRESTORE_CONFIG, 'name-registry-worker');
+}
+
+function getRegistryFirestore(): Firestore {
+  return getFirestore(getRegistryFirebaseApp(), FIRESTORE_CONFIG.firestoreDatabaseId);
+}
+
+class NameRegistryStore {
+  private sheetRecords: Record<string, NameSourceRecord> = {};
+  private firestoreRecords: Record<string, NameSourceRecord> = {};
+  private loadedFromDisk = false;
+  private initPromise: Promise<void> | null = null;
+  private writeQueue: Promise<void> = Promise.resolve();
+
+  public async ensureLoaded(): Promise<void> {
+    if (this.loadedFromDisk) return;
+    if (!this.initPromise) {
+      this.initPromise = this.loadFromDiskAndOptionalFirestore();
+    }
+    await this.initPromise;
+  }
+
+  private async loadFromDiskAndOptionalFirestore(): Promise<void> {
+    try {
+      const raw = await fs.readFile(REGISTRY_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedNameRegistry>;
+      if (parsed && typeof parsed.sheetRecords === 'object' && parsed.sheetRecords) {
+        this.sheetRecords = parsed.sheetRecords;
+      }
+      if (parsed && typeof parsed.firestoreRecords === 'object' && parsed.firestoreRecords) {
+        this.firestoreRecords = parsed.firestoreRecords;
+      }
+    } catch {
+      // File may not exist on first boot
+    } finally {
+      this.loadedFromDisk = true;
+    }
+
+    const portalPassword = process.env.COMMITTEE_PORTAL_PASSWORD?.trim();
+    if (portalPassword) {
+      await this.tryHydrateFromFirestoreWithSecret(portalPassword);
+    }
+  }
+
+  private async tryHydrateFromFirestoreWithSecret(password: string): Promise<void> {
+    try {
+      const app = getRegistryFirebaseApp();
+      const auth = getAuth(app);
+      await signInWithEmailAndPassword(auth, COMMITTEE_PORTAL_EMAIL, password);
+      const db = getRegistryFirestore();
+      const snap = await getDocs(collection(db, 'registrations'));
+      const nextMap: Record<string, NameSourceRecord> = {};
+      for (const d of snap.docs) {
+        const data = d.data();
+        const fullName = String(data.fullName ?? '').trim();
+        if (!fullName) continue;
+        nextMap[d.id] = {
+          emailHash: d.id,
+          fullName,
+          companions: Array.isArray(data.companions) ? data.companions.map(String) : [],
+        };
+      }
+      this.firestoreRecords = nextMap;
+      await this.persist();
+    } catch {
+      // Ignore optional startup hydration failure; admin sync and sheet worker keep registry updated
+    }
+  }
+
+  private persist(): Promise<void> {
+    this.writeQueue = this.writeQueue
+      .then(async () => {
+        await fs.mkdir(DATA_DIR, { recursive: true });
+        const payload: PersistedNameRegistry = {
+          sheetRecords: this.sheetRecords,
+          firestoreRecords: this.firestoreRecords,
+        };
+        await fs.writeFile(REGISTRY_FILE, JSON.stringify(payload), 'utf8');
+      })
+      .catch(() => {
+        // Ignore non-fatal cache persistence errors
+      });
+    return this.writeQueue;
+  }
+
+  public async updateFromSheet(records: NameSourceRecord[]): Promise<void> {
+    await this.ensureLoaded();
+    const next: Record<string, NameSourceRecord> = {};
+    records.forEach((rec, idx) => {
+      const key = rec.emailHash || `sheet-${idx}`;
+      next[key] = {
+        emailHash: key,
+        fullName: String(rec.fullName ?? '').trim(),
+        companions: Array.isArray(rec.companions) ? rec.companions.map(String) : [],
+      };
+    });
+    this.sheetRecords = next;
+    await this.persist();
+  }
+
+  public async syncFromAdminRecords(records: NameSourceRecord[]): Promise<number> {
+    await this.ensureLoaded();
+    const next: Record<string, NameSourceRecord> = {};
+    for (const rec of records) {
+      const hash = String(rec.emailHash ?? '').trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+      const fullName = String(rec.fullName ?? '').trim().slice(0, 120);
+      if (fullName.length < 2) continue;
+      const companions = Array.isArray(rec.companions)
+        ? rec.companions.slice(0, 4).map((c) => String(c ?? '').trim().slice(0, 120))
+        : [];
+      next[hash] = {
+        emailHash: hash,
+        fullName,
+        companions,
+      };
+    }
+    this.firestoreRecords = next;
+    await this.persist();
+    return Object.keys(next).length;
+  }
+
+  public async verifyAndCommitRegistration(payload: {
+    emailHash: string;
+    fullName: string;
+    companions: string[];
+  }): Promise<boolean> {
+    await this.ensureLoaded();
+    const hash = payload.emailHash.trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(hash)) {
+      return false;
+    }
+
+    try {
+      const db = getRegistryFirestore();
+      const lockSnap = await getDoc(doc(db, 'emailLocks', hash));
+      if (!lockSnap.exists()) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+
+    this.firestoreRecords[hash] = {
+      emailHash: hash,
+      fullName: payload.fullName.trim().slice(0, 120),
+      companions: payload.companions.slice(0, 4).map((c) => c.trim().slice(0, 120)),
+    };
+    await this.persist();
+    return true;
+  }
+
+  private buildCombinedIndex(): Map<string, NameRegistryEntry> {
+    const combined: NameSourceRecord[] = [
+      ...Object.values(this.firestoreRecords),
+      ...Object.values(this.sheetRecords),
+    ];
+    return buildNameIndexFromRecords(combined);
+  }
+
+  public async checkConflicts(input: {
+    fullName: string;
+    companions: string[];
+  }): Promise<NameConflict[]> {
+    await this.ensureLoaded();
+    const index = this.buildCombinedIndex();
+    return findRegisteredNameConflicts(input, index);
+  }
+}
+
+export const nameRegistryStore = new NameRegistryStore();

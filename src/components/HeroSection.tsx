@@ -111,7 +111,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   </div>
                   <figcaption className="hidden sm:flex mt-2.5 text-xs text-[#78716C] items-center justify-between gap-4">
                     <span>{EVENT_INFO.venueDisplay}</span>
-                    <span className="tabular-nums">Kuota 400 kursi per sesi · Maks. 5 kursi / email</span>
+                    <span className="tabular-nums">Kuota 400 kursi per sesi · Maks. 5 kursi / pendaftaran</span>
                   </figcaption>
                 </figure>
               </div>

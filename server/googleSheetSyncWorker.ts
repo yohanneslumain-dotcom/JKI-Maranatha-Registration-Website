@@ -14,6 +14,7 @@ import {
   sha256Hex,
   type ParsedSheetRegistration,
 } from '../src/utils/googleSheetImport.ts';
+import { nameRegistryStore } from './nameRegistryStore.ts';
 
 const SPREADSHEET_ID = '17cnYWxzS4RXnFaF8ucWM6Ouer6lBFb27H44reBMgmAA';
 const SHEET_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/export?format=csv`;
@@ -220,6 +221,13 @@ class GoogleSheetSyncWorker {
       const rawRows = await this.fetchRawSheetRows();
       const parsedRows = await parseAllSheetRows(rawRows);
       this.totalSheetRows = parsedRows.length;
+      await nameRegistryStore.updateFromSheet(
+        parsedRows.map((row) => ({
+          emailHash: `sheet-${row.rowNumber}`,
+          fullName: row.fullName,
+          companions: row.companions,
+        }))
+      );
 
       const db = getWorkerFirestore();
       const seenHashes = new Set<string>();

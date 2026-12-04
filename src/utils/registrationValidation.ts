@@ -1,4 +1,5 @@
 import { EVENT_INFO, ServiceId } from '../constants/eventConfig';
+import { findIntraFormDuplicateNames } from './nameRegistry';
 
 export interface ServiceQuotaState {
   serviceId: ServiceId;
@@ -56,12 +57,35 @@ export interface RegistrationRecord {
 
 // Verbatim patterns synchronized with firebase-blueprint.json & firestore.rules
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export const PHONE_REGEX = /^[0-9+\-\s]{8,20}$/;
+export const PHONE_REGEX = /^0[0-9\-\s]{7,19}$/;
+export const PHONE_DIGITS_REGEX = /^0[1-9]\d{6,14}$/;
 export const TICKET_CODE_REGEX = /^MRN-[A-Z0-9]{6}$/;
 export const EMAIL_HASH_REGEX = /^[a-f0-9]{64}$/;
+export const SYNTHETIC_PLACEHOLDER_EMAIL_REGEX =
+  /^(noemail|sheetdup)\.[a-f0-9]{12}@sheet\.jkimaranatha\.org$/i;
 
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
+}
+
+export function hasRealEmail(email: string): boolean {
+  const clean = normalizeEmail(email);
+  return clean.length > 0 && !SYNTHETIC_PLACEHOLDER_EMAIL_REGEX.test(clean);
+}
+
+export function validatePhoneInput(rawPhone: string): string | undefined {
+  const phone = rawPhone.trim();
+  if (!phone) {
+    return 'Nomor WhatsApp / HP wajib diisi.';
+  }
+  if (!phone.startsWith('0')) {
+    return 'Nomor WhatsApp / HP harus diawali angka 0 (contoh: 081234567890).';
+  }
+  const digitsOnly = phone.replace(/[\s-]/g, '');
+  if (!PHONE_REGEX.test(phone) || !PHONE_DIGITS_REGEX.test(digitsOnly)) {
+    return 'Masukkan nomor WhatsApp / HP yang valid diawali angka 0 (8–16 digit angka).';
+  }
+  return undefined;
 }
 
 export async function hashEmailSha256(email: string): Promise<string> {
@@ -71,6 +95,17 @@ export async function hashEmailSha256(email: string): Promise<string> {
   return Array.from(new Uint8Array(hashBuffer))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');
+}
+
+export async function buildOptionalPlaceholderEmail(
+  fullName: string,
+  phone: string,
+  serviceId: ServiceId
+): Promise<string> {
+  const normalizedName = fullName.trim().toLowerCase().replace(/\s+/g, ' ');
+  const phoneDigits = phone.replace(/\D/g, '');
+  const digest = await hashEmailSha256(`${normalizedName}|${phoneDigits}|${serviceId}`);
+  return `noemail.${digest.slice(0, 12)}@sheet.jkimaranatha.org`;
 }
 
 const TICKET_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -141,16 +176,13 @@ export function validateRegistrationInput(
     errors.fullName = 'Nama lengkap maksimal 120 karakter.';
   }
 
-  if (!email) {
-    errors.email = 'Alamat email wajib diisi.';
-  } else if (email.length < 5 || email.length > 150 || !EMAIL_REGEX.test(email)) {
+  if (email && (email.length < 5 || email.length > 150 || !EMAIL_REGEX.test(email))) {
     errors.email = 'Format alamat email tidak valid. Contoh: nama@email.com';
   }
 
-  if (!phone) {
-    errors.phone = 'Nomor WhatsApp / HP wajib diisi.';
-  } else if (!PHONE_REGEX.test(phone)) {
-    errors.phone = 'Masukkan nomor WhatsApp yang valid (8–20 digit angka).';
+  const phoneError = validatePhoneInput(phone);
+  if (phoneError) {
+    errors.phone = phoneError;
   }
 
   if (input.serviceId !== 'pagi' && input.serviceId !== 'sore') {
@@ -177,6 +209,13 @@ export function validateRegistrationInput(
         companionErrors[i] = `Tuliskan nama asli pendamping ke-${i + 1} (bukan tanda strip).`;
       } else {
         sanitizedCompanions.push(name);
+      }
+    }
+    const intraDuplicates = findIntraFormDuplicateNames(fullName, input.companions.slice(0, requiredCompanions));
+    for (const [idxStr, msg] of Object.entries(intraDuplicates)) {
+      const idx = Number(idxStr);
+      if (!companionErrors[idx]) {
+        companionErrors[idx] = msg;
       }
     }
     if (Object.keys(companionErrors).length > 0) {
@@ -257,11 +296,12 @@ export function buildRegistrationCsv(records: RegistrationRecord[]): string {
   const rows = records.map((rec) => {
     const sessionLabel = rec.serviceId === 'pagi' ? 'Sesi 1 (Pagi - 08.00 WIB)' : 'Sesi 2 (Sore - 17.00 WIB)';
     const dateStr = rec.createdAtMs ? new Date(rec.createdAtMs).toLocaleString('id-ID') : '-';
+    const displayEmail = hasRealEmail(rec.email) ? neutralizeSpreadsheetFormula(rec.email) : '-';
     return [
       rec.ticketCode,
       dateStr,
       neutralizeSpreadsheetFormula(rec.fullName),
-      neutralizeSpreadsheetFormula(rec.email),
+      displayEmail,
       rec.phone,
       sessionLabel,
       rec.seatCount,
@@ -309,7 +349,7 @@ export function buildGoogleSheetValues(records: RegistrationRecord[]): (string |
       rec.ticketCode,
       dateStr,
       rec.fullName,
-      rec.email,
+      hasRealEmail(rec.email) ? rec.email : '',
       // Written with valueInputOption=RAW, so the phone stays text (leading
       // zero kept) and names are never evaluated as formulas.
       rec.phone,

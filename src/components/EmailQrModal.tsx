@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { SERVICES } from '../constants/eventConfig';
 import { GmailAuthError, sendQrTicketEmail } from '../services/gmailService';
-import { RegistrationRecord } from '../utils/registrationValidation';
+import { hasRealEmail, RegistrationRecord } from '../utils/registrationValidation';
 
 interface EmailQrModalProps {
   targets: RegistrationRecord[];
@@ -36,6 +36,9 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
   onSentRecord,
   onClose,
 }) => {
+  const eligibleTargets = targets.filter((rec) => hasRealEmail(rec.email));
+  const skippedNoEmailCount = targets.length - eligibleTargets.length;
+
   const [phase, setPhase] = useState<'confirm' | 'sending' | 'done'>('confirm');
   const [activeToken, setActiveToken] = useState<string | null>(accessToken);
   const [connecting, setConnecting] = useState(false);
@@ -43,7 +46,7 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
   const [currentRecipient, setCurrentRecipient] = useState<string>('');
   const [sentCount, setSentCount] = useState(0);
   const [failedItems, setFailedItems] = useState<FailedItem[]>([]);
-  const [batchQueue, setBatchQueue] = useState<RegistrationRecord[]>(targets);
+  const [batchQueue, setBatchQueue] = useState<RegistrationRecord[]>(eligibleTargets);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const cancelRequestedRef = useRef(false);
 
@@ -137,7 +140,7 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
     setPhase('done');
   };
 
-  const isSingle = targets.length === 1;
+  const isSingle = eligibleTargets.length === 1;
   const preferredChurchEmail = 'maranathajki@gmail.com';
   const showNonChurchSenderHint =
     Boolean(senderEmail) && senderEmail?.toLowerCase() !== preferredChurchEmail;
@@ -157,7 +160,9 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
             <Mail className="w-5 h-5 text-[#F6DF9E] shrink-0" aria-hidden="true" />
             <div>
               <h2 id="email-qr-modal-title" className="font-serif text-lg font-semibold leading-tight">
-                {isSingle ? 'Kirim E-Tiket QR via Gmail' : `Kirim E-Tiket QR ke ${targets.length} Email`}
+                {isSingle
+                  ? 'Kirim E-Tiket QR via Gmail'
+                  : `Kirim E-Tiket QR ke ${eligibleTargets.length} Email`}
               </h2>
               <p className="text-xs text-[#D6D3D1]">
                 {senderEmail ? `Pengirim: ${senderEmail}` : 'Pilih akun Gmail gereja untuk mengirim'}
@@ -228,39 +233,53 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
           {phase === 'confirm' && (
             <>
               <div className="space-y-2">
-                <p className="text-sm text-[#1C1917] leading-relaxed">
-                  {isSingle ? (
-                    <>
-                      Kirim email berisi gambar QR Code dan detail tiket <strong>{targets[0].ticketCode}</strong> ke{' '}
-                      <strong>{targets[0].fullName}</strong> ({targets[0].email})?
-                    </>
-                  ) : (
-                    <>
-                      Aplikasi akan mengirim email berisi QR Code tiket masing-masing ke{' '}
-                      <strong>{targets.length} alamat email jemaat</strong> di bawah ini:
-                    </>
-                  )}
-                </p>
+                {eligibleTargets.length === 0 ? (
+                  <p className="text-sm text-[#57534E] leading-relaxed">
+                    Tidak ada pendaftar dalam daftar ini yang mencantumkan alamat email. Anda dapat mengirim E-Tiket QR melalui WhatsApp.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-sm text-[#1C1917] leading-relaxed">
+                      {isSingle ? (
+                        <>
+                          Kirim email berisi gambar QR Code dan detail tiket{' '}
+                          <strong>{eligibleTargets[0].ticketCode}</strong> ke{' '}
+                          <strong>{eligibleTargets[0].fullName}</strong> ({eligibleTargets[0].email})?
+                        </>
+                      ) : (
+                        <>
+                          Aplikasi akan mengirim email berisi QR Code tiket masing-masing ke{' '}
+                          <strong>{eligibleTargets.length} alamat email jemaat</strong> di bawah ini:
+                        </>
+                      )}
+                    </p>
+                    {skippedNoEmailCount > 0 && (
+                      <p className="text-xs text-[#78716C]">
+                        ({skippedNoEmailCount} pendaftar tanpa email otomatis dilewati.)
+                      </p>
+                    )}
 
-                <div className="max-h-48 overflow-y-auto border border-[#ECE7DE] rounded-lg divide-y divide-[#ECE7DE] text-xs">
-                  {targets.map((rec) => (
-                    <div
-                      key={rec.emailHash}
-                      className="px-3 py-2 flex items-center justify-between gap-2 bg-white"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-[#1C1917] truncate">{rec.fullName}</p>
-                        <p className="text-[#57534E] truncate">{rec.email}</p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <p className="font-mono font-semibold text-[#14362A]">{rec.ticketCode}</p>
-                        <p className="text-[11px] text-[#78716C]">
-                          {SERVICES[rec.serviceId].id === 'pagi' ? 'Pagi' : 'Sore'} · {rec.seatCount} kursi
-                        </p>
-                      </div>
+                    <div className="max-h-48 overflow-y-auto border border-[#ECE7DE] rounded-lg divide-y divide-[#ECE7DE] text-xs">
+                      {eligibleTargets.map((rec) => (
+                        <div
+                          key={rec.emailHash}
+                          className="px-3 py-2 flex items-center justify-between gap-2 bg-white"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#1C1917] truncate">{rec.fullName}</p>
+                            <p className="text-[#57534E] truncate">{rec.email}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="font-mono font-semibold text-[#14362A]">{rec.ticketCode}</p>
+                            <p className="text-[11px] text-[#78716C]">
+                              {SERVICES[rec.serviceId].id === 'pagi' ? 'Pagi' : 'Sore'} · {rec.seatCount} kursi
+                            </p>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#ECE7DE]">
@@ -273,14 +292,16 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!activeToken || targets.length === 0 || connecting}
+                  disabled={!activeToken || eligibleTargets.length === 0 || connecting}
                   data-testid="confirm-send-qr-emails-btn"
-                  onClick={() => void runSendBatch(targets)}
+                  onClick={() => void runSendBatch(eligibleTargets)}
                   className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Send className="w-4 h-4" aria-hidden="true" />
                   <span>
-                    {isSingle ? 'Kirim Email QR Sekarang' : `Kirim ${targets.length} Email QR`}
+                    {isSingle
+                      ? 'Kirim Email QR Sekarang'
+                      : `Kirim ${eligibleTargets.length} Email QR`}
                   </span>
                 </button>
               </div>

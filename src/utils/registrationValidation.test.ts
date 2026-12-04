@@ -2,15 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildGoogleSheetValues,
+  buildOptionalPlaceholderEmail,
   buildRegistrationCsv,
   buildTicketQrPayload,
   calculateQuotaSummary,
   canReopenSession,
   EMAIL_HASH_REGEX,
+  EMAIL_REGEX,
   findRegistrationByTicketCode,
   formatSheetRange,
   generateTicketCode,
   hashEmailSha256,
+  hasRealEmail,
   neutralizeSpreadsheetFormula,
   normalizeEmail,
   parseScannedTicketCode,
@@ -19,6 +22,7 @@ import {
   ServiceQuotaState,
   shouldAutoCloseSession,
   TICKET_CODE_REGEX,
+  validatePhoneInput,
   validateRegistrationInput,
 } from './registrationValidation';
 
@@ -342,5 +346,83 @@ test('findRegistrationByTicketCode locates matching registrant case-insensitivel
   assert.equal(found?.fullName, 'Budi Santoso');
   assert.equal(findRegistrationByTicketCode(sampleRecords, 'MRN-NOTFND'), null);
   assert.equal(findRegistrationByTicketCode(sampleRecords, ''), null);
+});
+
+test('phone validation enforces leading 0 and accepts valid Indonesian 0-prefixed numbers', () => {
+  assert.ok(validatePhoneInput('81234567890')?.includes('diawali angka 0'));
+  assert.ok(validatePhoneInput('6281234567890')?.includes('diawali angka 0'));
+  assert.ok(validatePhoneInput('+6281234567890')?.includes('diawali angka 0'));
+  assert.ok(validatePhoneInput('00000000'));
+  assert.ok(validatePhoneInput('0812'));
+
+  assert.equal(validatePhoneInput('081234567890'), undefined);
+  assert.equal(validatePhoneInput('0812-3456-7890'), undefined);
+  assert.equal(validatePhoneInput('021 5551234'), undefined);
+
+  const rejectedNoZero = validateRegistrationInput(
+    {
+      fullName: 'Grace Natalia',
+      email: 'grace@example.com',
+      phone: '81234567890',
+      serviceId: 'pagi',
+      seatCount: 1,
+      companions: [],
+    },
+    defaultQuotas
+  );
+  assert.equal(rejectedNoZero.valid, false);
+  assert.match(rejectedNoZero.errors.phone ?? '', /diawali angka 0/i);
+});
+
+test('email is optional during registration while invalid non-empty email still fails', async () => {
+  const withoutEmail = validateRegistrationInput(
+    {
+      fullName: 'Grace Natalia',
+      email: '   ',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 1,
+      companions: [],
+    },
+    defaultQuotas
+  );
+  assert.equal(withoutEmail.valid, true);
+  assert.equal(withoutEmail.sanitized?.email, '');
+
+  const invalidEmail = validateRegistrationInput(
+    {
+      fullName: 'Grace Natalia',
+      email: 'bukan-email',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 1,
+      companions: [],
+    },
+    defaultQuotas
+  );
+  assert.equal(invalidEmail.valid, false);
+  assert.ok(invalidEmail.errors.email);
+
+  const synthetic = await buildOptionalPlaceholderEmail('Grace Natalia', '0812-3456-7890', 'pagi');
+  assert.match(synthetic, EMAIL_REGEX);
+  assert.equal(hasRealEmail(synthetic), false);
+  assert.equal(hasRealEmail('grace@example.com'), true);
+
+  const csv = buildRegistrationCsv([
+    {
+      emailHash: 'd'.repeat(64),
+      email: synthetic,
+      fullName: 'Grace Natalia',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 1,
+      companions: [],
+      ticketCode: 'MRN-OPT123',
+      checkedIn: false,
+      createdAtMs: 1766800000000,
+    },
+  ]);
+  assert.ok(!csv.includes('noemail.'));
+  assert.ok(csv.includes(',-,081234567890,'));
 });
 

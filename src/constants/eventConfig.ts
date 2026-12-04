@@ -67,15 +67,15 @@ export const SERVICE_LIST: ServiceDefinition[] = [SERVICES.pagi, SERVICES.sore];
 export const REGISTRATION_GUIDELINES: { index: string; title: string; detail: string }[] = [
   {
     index: '01',
-    title: 'Satu Sesi & Satu Email',
+    title: 'Satu Sesi & Satu Kali Daftar',
     detail:
-      'Setiap pendaftar hanya diperkenankan memilih 1 sesi ibadah (Pagi atau Sore), dan 1 alamat email hanya dapat digunakan untuk 1 kali pendaftaran.',
+      'Setiap jemaat hanya diperkenankan memilih 1 sesi ibadah (Pagi atau Sore) dan setiap nama maupun alamat email (opsional) hanya dapat didaftarkan 1 kali.',
   },
   {
     index: '02',
     title: 'Maksimal 5 Kursi per Pendaftaran',
     detail:
-      'Satu formulir berlaku maksimal untuk 5 kursi (sudah termasuk pendaftar). Jika lebih dari 5 orang, silakan mendaftar terpisah dengan alamat email berbeda.',
+      'Satu formulir berlaku maksimal untuk 5 kursi (sudah termasuk pendaftar). Jika lebih dari 5 orang, silakan mengisi formulir terpisah untuk anggota lainnya.',
   },
   {
     index: '03',

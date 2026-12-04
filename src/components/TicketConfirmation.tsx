@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { EVENT_INFO, SERVICES } from '../constants/eventConfig';
 import {
   buildTicketQrPayload,
+  hasRealEmail,
   RegistrationRecord,
 } from '../utils/registrationValidation';
 
@@ -147,7 +148,13 @@ export const TicketConfirmation: React.FC<TicketConfirmationProps> = ({
               </div>
               <div className="py-3.5 flex flex-col sm:flex-row sm:justify-between gap-1">
                 <dt className="text-[#78716C]">Alamat Email</dt>
-                <dd className="font-medium text-[#1C1917] sm:text-right">{record.email}</dd>
+                <dd
+                  className={`font-medium sm:text-right ${
+                    hasRealEmail(record.email) ? 'text-[#1C1917]' : 'text-[#78716C] italic'
+                  }`}
+                >
+                  {hasRealEmail(record.email) ? record.email : 'Tidak diisi (opsional)'}
+                </dd>
               </div>
               <div className="py-3.5 flex flex-col sm:flex-row sm:justify-between gap-1">
                 <dt className="text-[#78716C]">Nomor WhatsApp</dt>
@@ -231,7 +238,7 @@ export const TicketConfirmation: React.FC<TicketConfirmationProps> = ({
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-[#57534E] bg-transparent border border-transparent hover:text-[#14362A] transition-colors cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            <span>Daftar dengan Email Lain</span>
+            <span>Daftarkan Jemaat Lain</span>
           </button>
         </div>
       </div>

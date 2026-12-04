@@ -7,15 +7,19 @@ import {
   RegistrationRecord,
   resizeCompanionsList,
   ServiceQuotaState,
+  validatePhoneInput,
   validateRegistrationInput,
   ValidationErrors,
 } from '../utils/registrationValidation';
 import {
   checkEmailRegistered,
+  checkNamesRegistered,
+  commitRegisteredNamesToServer,
   DuplicateEmailError,
   QuotaFullError,
   submitChristmasRegistration,
 } from '../services/registrationService';
+import { formatDuplicateNameWarning, NameConflict } from '../utils/nameRegistry';
 import { SessionClosedStamp } from './SessionClosedStamp';
 
 interface RegistrationFormProps {
@@ -40,7 +44,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   const [companions, setCompanions] = useState<string[]>([]);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
+  const [duplicateNameNotice, setDuplicateNameNotice] = useState<string | null>(null);
   const [checkingEmail, setCheckingEmail] = useState(false);
+  const [checkingNames, setCheckingNames] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const allSessionsClosed =
@@ -61,15 +67,96 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     }
   }, [quotas, selectedServiceId, onServiceChange]);
 
+  const applyNameConflicts = (
+    conflicts: NameConflict[],
+    baseErrors: ValidationErrors = {}
+  ): { hasConflicts: boolean; nextErrors: ValidationErrors; summaryNotice: string | null } => {
+    if (conflicts.length === 0) {
+      return { hasConflicts: false, nextErrors: baseErrors, summaryNotice: null };
+    }
+
+    const nextErrors: ValidationErrors = {
+      ...baseErrors,
+      companions: baseErrors.companions ? { ...baseErrors.companions } : undefined,
+    };
+    const messages: string[] = [];
+
+    for (const conflict of conflicts) {
+      const warning = formatDuplicateNameWarning(conflict);
+      messages.push(warning);
+      if (conflict.field === 'fullName') {
+        nextErrors.fullName = warning;
+      } else if (typeof conflict.companionIndex === 'number') {
+        if (!nextErrors.companions) nextErrors.companions = {};
+        nextErrors.companions[conflict.companionIndex] = warning;
+      }
+    }
+
+    const summaryNotice = messages.join(' ');
+    return {
+      hasConflicts: true,
+      nextErrors,
+      summaryNotice,
+    };
+  };
+
+  const runLiveNameCheck = async (targetFullName: string, targetCompanions: string[]) => {
+    const hasPrimary = targetFullName.trim().length >= 2;
+    const hasCompanions = targetCompanions.some((c) => c.trim().length >= 2);
+    if (!hasPrimary && !hasCompanions) {
+      setDuplicateNameNotice(null);
+      return;
+    }
+
+    setCheckingNames(true);
+    try {
+      const conflicts = await checkNamesRegistered({
+        fullName: targetFullName,
+        companions: targetCompanions,
+      });
+      const summaryNotice =
+        conflicts.length > 0
+          ? conflicts.map((c) => formatDuplicateNameWarning(c)).join(' ')
+          : null;
+      setDuplicateNameNotice(summaryNotice);
+      setErrors((prev) => {
+        const cleanedCompanions: Record<number, string> = {};
+        if (prev.companions) {
+          for (const [k, v] of Object.entries(prev.companions)) {
+            if (v && !v.includes('sudah didaftarkan oleh pendaftar')) {
+              cleanedCompanions[Number(k)] = v;
+            }
+          }
+        }
+        const cleanedBase: ValidationErrors = {
+          ...prev,
+          fullName:
+            prev.fullName && prev.fullName.includes('sudah didaftarkan oleh pendaftar')
+              ? undefined
+              : prev.fullName,
+          companions:
+            Object.keys(cleanedCompanions).length > 0 ? cleanedCompanions : undefined,
+          general: undefined,
+        };
+        return applyNameConflicts(conflicts, cleanedBase).nextErrors;
+      });
+    } finally {
+      setCheckingNames(false);
+    }
+  };
+
   const handleSeatCountChange = (nextSeats: number) => {
+    const nextList = resizeCompanionsList(companions, nextSeats);
     setSeatCount(nextSeats);
-    setCompanions((prev) => resizeCompanionsList(prev, nextSeats));
+    setCompanions(nextList);
+    setDuplicateNameNotice(null);
     setErrors((prev) => ({
       ...prev,
       seatCount: undefined,
       companions: undefined,
       general: undefined,
     }));
+    void runLiveNameCheck(fullName, nextList);
   };
 
   const handleCompanionChange = (index: number, value: string) => {
@@ -78,13 +165,15 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       next[index] = value;
       return next;
     });
-    if (errors.companions?.[index]) {
+    setDuplicateNameNotice(null);
+    if (errors.companions?.[index] || errors.general) {
       setErrors((prev) => {
         const nextComp = { ...(prev.companions || {}) };
         delete nextComp[index];
         return {
           ...prev,
           companions: Object.keys(nextComp).length > 0 ? nextComp : undefined,
+          general: undefined,
         };
       });
     }
@@ -95,7 +184,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     const nextCompanions = companions.filter((_, i) => i !== index);
     setCompanions(nextCompanions);
     setSeatCount(1 + nextCompanions.length);
-    setErrors((prev) => ({ ...prev, companions: undefined }));
+    setDuplicateNameNotice(null);
+    setErrors((prev) => ({ ...prev, companions: undefined, general: undefined }));
+    void runLiveNameCheck(fullName, nextCompanions);
   };
 
   const handleAddCompanionRow = () => {
@@ -153,17 +244,38 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
 
     setSubmitting(true);
     try {
+      const conflicts = await checkNamesRegistered({
+        fullName: validation.sanitized.fullName,
+        companions: validation.sanitized.companions,
+      });
+      if (conflicts.length > 0) {
+        const applied = applyNameConflicts(conflicts, {});
+        setDuplicateNameNotice(applied.summaryNotice);
+        setErrors({
+          ...applied.nextErrors,
+          general: applied.summaryNotice ?? 'Nama sudah terdaftar sebelumnya.',
+        });
+        return;
+      }
+
       const record = await submitChristmasRegistration(validation.sanitized);
+      await commitRegisteredNamesToServer(record);
       setDuplicateNotice(null);
+      setDuplicateNameNotice(null);
       onSuccess(record);
     } catch (err) {
       if (err instanceof DuplicateEmailError) {
         const sessionInfo = err.registeredServiceId
           ? ` (${SERVICES[err.registeredServiceId].shortLabel})`
           : '';
-        const msg = `Alamat email ${validation.sanitized.email} sudah terdaftar sebelumnya${sessionInfo} dan tidak dapat mendaftar lagi.`;
-        setDuplicateNotice(msg);
-        setErrors({ email: msg, general: msg });
+        if (validation.sanitized.email) {
+          const msg = `Alamat email ${validation.sanitized.email} sudah terdaftar sebelumnya${sessionInfo} dan tidak dapat mendaftar lagi.`;
+          setDuplicateNotice(msg);
+          setErrors({ email: msg, general: msg });
+        } else {
+          const msg = `Data pendaftaran atas nama ${validation.sanitized.fullName} dan nomor ${validation.sanitized.phone} sudah terdaftar sebelumnya${sessionInfo}.`;
+          setErrors({ general: msg });
+        }
       } else if (err instanceof QuotaFullError) {
         setErrors({ serviceId: err.message, general: err.message });
       } else {
@@ -190,7 +302,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             Daftarkan Kehadiran Anda
           </h2>
           <p className="text-sm sm:text-base text-[#57534E] leading-relaxed">
-            Lengkapi ketiga langkah di bawah ini untuk menerima bukti pendaftaran (e-tiket) secara langsung. Setiap email hanya berlaku untuk 1 kali pendaftaran pada 1 sesi ibadah.
+            Lengkapi ketiga langkah di bawah ini untuk menerima bukti pendaftaran (e-tiket) secara langsung. Alamat email bersifat opsional (jika diisi, 1 email hanya berlaku untuk 1 kali pendaftaran).
           </p>
         </div>
 
@@ -248,8 +360,12 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     value={fullName}
                     onChange={(e) => {
                       setFullName(e.target.value);
-                      if (errors.fullName) setErrors((prev) => ({ ...prev, fullName: undefined }));
+                      setDuplicateNameNotice(null);
+                      if (errors.fullName || errors.general) {
+                        setErrors((prev) => ({ ...prev, fullName: undefined, general: undefined }));
+                      }
                     }}
+                    onBlur={() => void runLiveNameCheck(fullName, companions)}
                     placeholder="Contoh: Yohanes Pratama"
                     aria-invalid={Boolean(errors.fullName)}
                     className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
@@ -259,8 +375,12 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     }`}
                   />
                   {errors.fullName && (
-                    <p className="mt-1.5 text-xs font-medium text-[#991B1B] flex items-center gap-1.5">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <p
+                      role="alert"
+                      data-testid="full-name-error"
+                      className="mt-1.5 text-xs font-medium text-[#991B1B] flex items-start gap-1.5"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                       <span>{errors.fullName}</span>
                     </p>
                   )}
@@ -271,13 +391,13 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     htmlFor="reg-email"
                     className="block text-sm font-semibold text-[#1C1917] mb-1.5"
                   >
-                    Alamat Email <span className="text-[#991B1B]">*</span>
+                    Alamat Email{' '}
+                    <span className="font-normal text-xs text-[#78716C]">(Opsional)</span>
                   </label>
                   <input
                     id="reg-email"
                     name="email"
                     type="email"
-                    required
                     maxLength={150}
                     autoComplete="email"
                     value={email}
@@ -287,7 +407,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                       if (errors.email) setErrors((prev) => ({ ...prev, email: undefined, general: undefined }));
                     }}
                     onBlur={handleEmailBlur}
-                    placeholder="nama@email.com"
+                    placeholder="nama@email.com (boleh dikosongkan)"
                     aria-invalid={Boolean(errors.email)}
                     className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
                       errors.email
@@ -308,7 +428,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     </p>
                   ) : (
                     <p className="mt-1.5 text-xs text-[#78716C]">
-                      1 email hanya dapat mendaftar 1 kali.
+                      Opsional — isi jika ingin menerima E-Tiket QR via email (1 email untuk 1 kali pendaftaran).
                     </p>
                   )}
                 </div>
@@ -329,8 +449,19 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     autoComplete="tel"
                     value={phone}
                     onChange={(e) => {
-                      setPhone(e.target.value);
-                      if (errors.phone) setErrors((prev) => ({ ...prev, phone: undefined }));
+                      const val = e.target.value;
+                      setPhone(val);
+                      if (errors.phone) {
+                        const nextPhoneErr = val.trim() ? validatePhoneInput(val) : undefined;
+                        setErrors((prev) => ({ ...prev, phone: nextPhoneErr, general: undefined }));
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!phone.trim()) return;
+                      const phoneErr = validatePhoneInput(phone);
+                      if (phoneErr) {
+                        setErrors((prev) => ({ ...prev, phone: phoneErr }));
+                      }
                     }}
                     placeholder="081234567890"
                     aria-invalid={Boolean(errors.phone)}
@@ -341,13 +472,17 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     }`}
                   />
                   {errors.phone ? (
-                    <p className="mt-1.5 text-xs font-medium text-[#991B1B] flex items-center gap-1.5">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <p
+                      role="alert"
+                      data-testid="phone-error"
+                      className="mt-1.5 text-xs font-medium text-[#991B1B] flex items-start gap-1.5"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                       <span>{errors.phone}</span>
                     </p>
                   ) : (
                     <p className="mt-1.5 text-xs text-[#78716C]">
-                      Nomor aktif untuk keperluan konfirmasi panitia.
+                      Wajib diawali angka 0 (contoh: 081234567890) untuk pengiriman E-Tiket &amp; konfirmasi.
                     </p>
                   )}
                 </div>
@@ -476,7 +611,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               <legend className="sr-only">03. Jumlah Kursi & Anggota Rombongan</legend>
               <div className="pb-3 border-b border-[#ECE7DE] lg:min-h-[4.25rem] flex flex-col justify-end">
                 <p className="text-xs font-medium text-[#78716C] mb-1 tabular-nums">
-                  Langkah 03 · Maks. 5 kursi / email
+                  Langkah 03 · Maks. 5 kursi / pendaftaran
                 </p>
                 <h3 className="font-serif text-lg font-semibold text-[#14362A] leading-snug">
                   Jumlah Kursi &amp; Anggota Rombongan
@@ -580,6 +715,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                                 maxLength={120}
                                 value={compName}
                                 onChange={(e) => handleCompanionChange(idx, e.target.value)}
+                                onBlur={() => void runLiveNameCheck(fullName, companions)}
                                 placeholder={`Pendamping ke-${idx + 1}`}
                                 aria-invalid={Boolean(compError)}
                                 className={`flex-1 min-w-0 px-3 py-2 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
@@ -600,9 +736,10 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                             {compError && (
                               <p
                                 role="alert"
-                                className="mt-1 text-xs font-medium text-[#991B1B] flex items-center gap-1.5"
+                                data-testid={`companion-error-${idx}`}
+                                className="mt-1 text-xs font-medium text-[#991B1B] flex items-start gap-1.5"
                               >
-                                <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                                 <span>{compError}</span>
                               </p>
                             )}
@@ -639,6 +776,20 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             </div>
           )}
 
+          {duplicateNameNotice && !errors.general && (
+            <div
+              role="alert"
+              data-testid="duplicate-name-notice"
+              className="flex items-start gap-3 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-sm"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-semibold mb-0.5">Nama Sudah Terdaftar di Database</p>
+                <p>{duplicateNameNotice}</p>
+              </div>
+            </div>
+          )}
+
           {allSessionsClosed && (
             <div
               role="status"
@@ -661,12 +812,14 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                 {seatCount} kursi
               </p>
               <p className="text-xs text-[#78716C] leading-relaxed">
-                Dengan mendaftar, Anda bersedia hadir 15 menit sebelum ibadah dimulai bersama seluruh anggota rombongan.
+                {checkingNames
+                  ? 'Memeriksa ketersediaan nama di database...'
+                  : 'Dengan mendaftar, Anda bersedia hadir 15 menit sebelum ibadah dimulai bersama seluruh anggota rombongan.'}
               </p>
             </div>
             <button
               type="submit"
-              disabled={submitting || Boolean(duplicateNotice) || allSessionsClosed}
+              disabled={submitting || Boolean(duplicateNotice) || Boolean(duplicateNameNotice) || allSessionsClosed}
               className="inline-flex items-center justify-center gap-2 px-7 py-3.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7F1D1D]"
             >
               {submitting ? (

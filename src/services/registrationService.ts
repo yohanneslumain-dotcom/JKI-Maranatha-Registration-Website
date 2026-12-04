@@ -11,9 +11,11 @@ import {
   Timestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { EVENT_INFO, ServiceId } from '../constants/eventConfig';
+import type { NameConflict } from '../utils/nameRegistry';
 import {
+  buildOptionalPlaceholderEmail,
   generateTicketCode,
   hashEmailSha256,
   RegistrationRecord,
@@ -125,10 +127,74 @@ export async function checkEmailRegistered(
   }
 }
 
+export async function checkNamesRegistered(input: {
+  fullName: string;
+  companions: string[];
+}): Promise<NameConflict[]> {
+  try {
+    const res = await fetch('/api/registrations/check-names', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return [];
+    }
+    const body = (await res.json()) as { conflicts?: NameConflict[] };
+    return Array.isArray(body.conflicts) ? body.conflicts : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function commitRegisteredNamesToServer(record: RegistrationRecord): Promise<void> {
+  try {
+    await fetch('/api/registrations/commit-names', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emailHash: record.emailHash,
+        fullName: record.fullName,
+        companions: record.companions,
+      }),
+    });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function syncAdminNameIndexToServer(records: RegistrationRecord[]): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || records.length === 0) return;
+  try {
+    const idToken = await user.getIdToken();
+    await fetch('/api/registrations/sync-name-index', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        records: records.map((r) => ({
+          emailHash: r.emailHash,
+          fullName: r.fullName,
+          companions: r.companions,
+        })),
+      }),
+    });
+  } catch {
+    // Ignore non-fatal sync error on static hosts
+  }
+}
+
 export async function submitChristmasRegistration(
   payload: SanitizedRegistrationPayload
 ): Promise<RegistrationRecord> {
-  const emailHash = await hashEmailSha256(payload.email);
+  const effectiveEmail =
+    payload.email ||
+    (await buildOptionalPlaceholderEmail(payload.fullName, payload.phone, payload.serviceId));
+  const emailHash = await hashEmailSha256(effectiveEmail);
   const ticketCode = generateTicketCode();
 
   const regRef = doc(db, 'registrations', emailHash);
@@ -163,7 +229,7 @@ export async function submitChristmasRegistration(
 
       tx.set(regRef, {
         emailHash,
-        email: payload.email,
+        email: effectiveEmail,
         fullName: payload.fullName,
         phone: payload.phone,
         serviceId: payload.serviceId,
@@ -200,7 +266,7 @@ export async function submitChristmasRegistration(
 
     return {
       emailHash,
-      email: payload.email,
+      email: effectiveEmail,
       fullName: payload.fullName,
       phone: payload.phone,
       serviceId: payload.serviceId,
