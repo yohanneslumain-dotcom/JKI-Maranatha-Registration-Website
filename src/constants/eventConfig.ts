@@ -69,7 +69,7 @@ export const REGISTRATION_GUIDELINES: { index: string; title: string; detail: st
     index: '01',
     title: 'Satu Sesi & Satu Kali Daftar',
     detail:
-      'Setiap jemaat hanya diperkenankan memilih 1 sesi ibadah (Pagi atau Sore) dan setiap nama maupun alamat email (opsional) hanya dapat didaftarkan 1 kali.',
+      'Setiap jemaat hanya diperkenankan memilih 1 sesi ibadah (Pagi atau Sore) dan setiap nama, nomor WhatsApp/HP, maupun alamat email (opsional) hanya dapat didaftarkan 1 kali.',
   },
   {
     index: '02',

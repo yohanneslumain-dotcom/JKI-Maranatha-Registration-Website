@@ -10,7 +10,7 @@ import { Header } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { RegistrationForm } from './components/RegistrationForm';
 import { TicketConfirmation } from './components/TicketConfirmation';
-import { GuidelinesAndContact } from './components/GuidelinesAndContact';
+import { WhatsAppFloatingMenu } from './components/WhatsAppFloatingMenu';
 import { AdminDashboard } from './components/AdminDashboard';
 
 export default function App() {
@@ -18,6 +18,7 @@ export default function App() {
   const [quotas, setQuotas] = useState<Record<ServiceId, ServiceQuotaState>>(getDefaultQuotas);
   const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | ''>('');
   const [confirmedTicket, setConfirmedTicket] = useState<RegistrationRecord | null>(null);
+  const [contactWidgetOpen, setContactWidgetOpen] = useState(false);
 
   useEffect(() => {
     const unsubscribe = subscribeServiceQuotas((nextQuotas) => {
@@ -60,6 +61,7 @@ export default function App() {
           activeView={activeView}
           onGoHome={() => setActiveView('public')}
           onJumpToRegister={scrollToRegistration}
+          onOpenContact={() => setContactWidgetOpen(true)}
         />
 
         <main className="flex-1">
@@ -87,11 +89,15 @@ export default function App() {
                   onSuccess={handleRegistrationSuccess}
                 />
               )}
-
-              <GuidelinesAndContact />
             </>
           )}
         </main>
+
+        <WhatsAppFloatingMenu
+          isOpen={contactWidgetOpen}
+          onToggle={() => setContactWidgetOpen((prev) => !prev)}
+          onClose={() => setContactWidgetOpen(false)}
+        />
 
         <footer className="no-print border-t border-[#E6DFD3] bg-[#F3EFE8]/60">
           <div className="max-w-6xl mx-auto px-5 sm:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#78716C]">

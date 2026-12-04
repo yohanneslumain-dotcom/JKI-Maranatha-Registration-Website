@@ -202,12 +202,13 @@ async function bootstrapServer() {
   registrationNamesRouter.use(rejectCrossOriginApiRequests);
 
   registrationNamesRouter.post('/check-names', async (req: Request, res: Response) => {
-    const body = req.body as { fullName?: unknown; companions?: unknown };
+    const body = req.body as { fullName?: unknown; companions?: unknown; phone?: unknown };
     const fullName = typeof body?.fullName === 'string' ? body.fullName.slice(0, 120) : '';
     const rawCompanions = Array.isArray(body?.companions) ? body.companions.slice(0, 4) : [];
     const companions = rawCompanions.map((item) =>
       typeof item === 'string' ? item.slice(0, 120) : ''
     );
+    const phone = typeof body?.phone === 'string' ? body.phone.slice(0, 30) : '';
 
     try {
       const sheetStatus = googleSheetSyncWorker.getStatus();
@@ -220,10 +221,10 @@ async function bootstrapServer() {
           new Promise<void>((resolve) => setTimeout(resolve, isMissing ? 4000 : 1800)),
         ]);
       }
-      const conflicts = await nameRegistryStore.checkConflicts({ fullName, companions });
-      res.json({ conflicts });
+      const result = await nameRegistryStore.checkAllConflicts({ fullName, companions, phone });
+      res.json(result);
     } catch {
-      res.status(500).json({ error: 'Gagal memeriksa ketersediaan nama.' });
+      res.status(500).json({ error: 'Gagal memeriksa ketersediaan nama dan nomor telepon.' });
     }
   });
 
@@ -232,6 +233,7 @@ async function bootstrapServer() {
       emailHash?: unknown;
       fullName?: unknown;
       companions?: unknown;
+      phone?: unknown;
     };
     const emailHash = typeof body?.emailHash === 'string' ? body.emailHash.trim() : '';
     const fullName = typeof body?.fullName === 'string' ? body.fullName.trim().slice(0, 120) : '';
@@ -240,6 +242,7 @@ async function bootstrapServer() {
       .filter((item): item is string => typeof item === 'string')
       .map((item) => item.trim().slice(0, 120))
       .filter((item) => item.length >= 2);
+    const phone = typeof body?.phone === 'string' ? body.phone.trim().slice(0, 30) : '';
 
     if (!/^[a-f0-9]{64}$/i.test(emailHash) || fullName.length < 2) {
       res.status(400).json({ error: 'Payload pendaftaran nama tidak valid.' });
@@ -250,6 +253,7 @@ async function bootstrapServer() {
       emailHash,
       fullName,
       companions,
+      phone,
     });
     if (!ok) {
       res.status(403).json({ error: 'Pendaftaran belum terverifikasi di database.' });
@@ -275,6 +279,7 @@ async function bootstrapServer() {
           emailHash?: unknown;
           fullName?: unknown;
           companions?: unknown;
+          phone?: unknown;
         };
         return {
           emailHash: typeof rec.emailHash === 'string' ? rec.emailHash : '',
@@ -282,6 +287,7 @@ async function bootstrapServer() {
           companions: Array.isArray(rec.companions)
             ? rec.companions.filter((c): c is string => typeof c === 'string').slice(0, 4)
             : [],
+          phone: typeof rec.phone === 'string' ? rec.phone : '',
         };
       });
 

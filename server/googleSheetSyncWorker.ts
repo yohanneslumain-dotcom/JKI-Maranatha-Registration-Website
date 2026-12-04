@@ -236,6 +236,7 @@ class GoogleSheetSyncWorker {
             emailHash: `sheet-${row.rowNumber}`,
             fullName: row.fullName,
             companions: companionsForIndex,
+            phone: row.phone,
           };
         })
       );

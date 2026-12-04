@@ -22,7 +22,9 @@ import {
 import {
   findIntraFormDuplicateNames,
   formatDuplicateNameWarning,
+  formatDuplicatePhoneWarning,
   NameConflict,
+  PhoneConflict,
 } from '../utils/nameRegistry';
 import { SessionClosedStamp } from './SessionClosedStamp';
 
@@ -49,6 +51,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
   const [activeDbConflicts, setActiveDbConflicts] = useState<NameConflict[]>([]);
+  const [activePhoneConflict, setActivePhoneConflict] = useState<PhoneConflict | null>(null);
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [checkingNames, setCheckingNames] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -60,6 +63,11 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
         ? activeDbConflicts.map((c) => formatDuplicateNameWarning(c)).join(' ')
         : null,
     [activeDbConflicts]
+  );
+
+  const duplicatePhoneNotice = useMemo(
+    () => (activePhoneConflict ? formatDuplicatePhoneWarning(activePhoneConflict) : null),
+    [activePhoneConflict]
   );
 
   const allSessionsClosed =
@@ -114,14 +122,16 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   };
 
   const runLiveNameCheck = useCallback(
-    async (targetFullName: string, targetCompanions: string[]) => {
+    async (targetFullName: string, targetCompanions: string[], targetPhone: string) => {
       const seq = ++nameCheckSeqRef.current;
       const hasPrimary = targetFullName.trim().length >= 2;
       const hasCompanions = targetCompanions.some((c) => c.trim().length >= 2);
+      const hasPhoneDigits = targetPhone.replace(/\D/g, '').length >= 8;
       const intraDuplicates = findIntraFormDuplicateNames(targetFullName, targetCompanions);
 
-      if (!hasPrimary && !hasCompanions) {
+      if (!hasPrimary && !hasCompanions && !hasPhoneDigits) {
         setActiveDbConflicts([]);
+        setActivePhoneConflict(null);
         return;
       }
 
@@ -130,10 +140,12 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
         const result = await checkNamesRegisteredStrict({
           fullName: targetFullName,
           companions: targetCompanions,
+          phone: hasPhoneDigits ? targetPhone : undefined,
         });
         if (seq !== nameCheckSeqRef.current) return;
 
         setActiveDbConflicts(result.conflicts);
+        setActivePhoneConflict(result.phoneConflict);
         setErrors((prev) => {
           const cleanedCompanions: Record<number, string> = {};
           if (prev.companions) {
@@ -152,12 +164,20 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             cleanedCompanions[Number(idxStr)] = msg;
           }
 
+          let nextPhoneErr = prev.phone;
+          if (result.phoneConflict) {
+            nextPhoneErr = formatDuplicatePhoneWarning(result.phoneConflict);
+          } else if (prev.phone && prev.phone.includes('sudah didaftarkan oleh pendaftar')) {
+            nextPhoneErr = undefined;
+          }
+
           const cleanedBase: ValidationErrors = {
             ...prev,
             fullName:
               prev.fullName && prev.fullName.includes('sudah didaftarkan oleh pendaftar')
                 ? undefined
                 : prev.fullName,
+            phone: nextPhoneErr,
             companions:
               Object.keys(cleanedCompanions).length > 0 ? cleanedCompanions : undefined,
             general: undefined,
@@ -173,22 +193,24 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     []
   );
 
-  // Instant debounced live duplicate check as the user types/pastes names
+  // Instant debounced live duplicate check as the user types/pastes names or phone number
   useEffect(() => {
     const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
     const hasPrimary = fullName.trim().length >= 2;
     const hasCompanions = activeCompanions.some((c) => c.trim().length >= 2);
-    if (!hasPrimary && !hasCompanions) {
+    const hasPhoneDigits = phone.replace(/\D/g, '').length >= 8;
+    if (!hasPrimary && !hasCompanions && !hasPhoneDigits) {
       setActiveDbConflicts([]);
+      setActivePhoneConflict(null);
       return;
     }
 
     const timer = window.setTimeout(() => {
-      void runLiveNameCheck(fullName, activeCompanions);
+      void runLiveNameCheck(fullName, activeCompanions, phone);
     }, 220);
 
     return () => window.clearTimeout(timer);
-  }, [fullName, companions, seatCount, runLiveNameCheck]);
+  }, [fullName, companions, seatCount, phone, runLiveNameCheck]);
 
   const handleSeatCountChange = (nextSeats: number) => {
     const nextList = resizeCompanionsList(companions, nextSeats);
@@ -293,11 +315,20 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       const quickNameCheck = await checkNamesRegisteredStrict({
         fullName,
         companions: activeCompanions,
+        phone,
       });
-      if (quickNameCheck.verified && quickNameCheck.conflicts.length > 0) {
+      if (quickNameCheck.verified && (quickNameCheck.conflicts.length > 0 || quickNameCheck.phoneConflict)) {
         setActiveDbConflicts(quickNameCheck.conflicts);
+        setActivePhoneConflict(quickNameCheck.phoneConflict);
         const applied = applyNameConflicts(quickNameCheck.conflicts, validation.errors);
-        setErrors(applied.nextErrors);
+        setErrors({
+          ...applied.nextErrors,
+          phone:
+            applied.nextErrors.phone ||
+            (quickNameCheck.phoneConflict
+              ? formatDuplicatePhoneWarning(quickNameCheck.phoneConflict)
+              : undefined),
+        });
       } else {
         setErrors(validation.errors);
       }
@@ -309,20 +340,27 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       const nameCheck = await checkNamesRegisteredStrict({
         fullName: validation.sanitized.fullName,
         companions: validation.sanitized.companions,
+        phone: validation.sanitized.phone,
       });
       if (!nameCheck.verified) {
         setErrors({
           general:
-            'Gagal memverifikasi ketersediaan nama ke database server. Mohon periksa koneksi Anda dan coba tekan Daftar lagi.',
+            'Gagal memverifikasi ketersediaan nama dan nomor telepon ke database server. Mohon periksa koneksi Anda dan coba tekan Daftar lagi.',
         });
         return;
       }
-      if (nameCheck.conflicts.length > 0) {
+      if (nameCheck.conflicts.length > 0 || nameCheck.phoneConflict) {
         setActiveDbConflicts(nameCheck.conflicts);
+        setActivePhoneConflict(nameCheck.phoneConflict);
         const applied = applyNameConflicts(nameCheck.conflicts, {});
+        const phoneMsg = nameCheck.phoneConflict
+          ? formatDuplicatePhoneWarning(nameCheck.phoneConflict)
+          : undefined;
+        const summaryParts = [applied.summaryNotice, phoneMsg].filter(Boolean);
         setErrors({
           ...applied.nextErrors,
-          general: applied.summaryNotice ?? 'Nama sudah terdaftar sebelumnya.',
+          phone: phoneMsg,
+          general: summaryParts.join(' ') || 'Nama atau nomor telepon sudah terdaftar sebelumnya.',
         });
         return;
       }
@@ -331,6 +369,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       await commitRegisteredNamesToServer(record);
       setDuplicateNotice(null);
       setActiveDbConflicts([]);
+      setActivePhoneConflict(null);
       onSuccess(record);
     } catch (err) {
       if (err instanceof DuplicateEmailError) {
@@ -436,7 +475,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     }}
                     onBlur={() => {
                       const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
-                      void runLiveNameCheck(fullName, activeCompanions);
+                      void runLiveNameCheck(fullName, activeCompanions, phone);
                     }}
                     placeholder="Contoh: Yohanes Pratama"
                     aria-invalid={Boolean(errors.fullName)}
@@ -523,6 +562,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     onChange={(e) => {
                       const val = e.target.value;
                       setPhone(val);
+                      setActivePhoneConflict(null);
                       if (errors.phone) {
                         const nextPhoneErr = val.trim() ? validatePhoneInput(val) : undefined;
                         setErrors((prev) => ({ ...prev, phone: nextPhoneErr, general: undefined }));
@@ -534,6 +574,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                       if (phoneErr) {
                         setErrors((prev) => ({ ...prev, phone: phoneErr }));
                       }
+                      const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
+                      void runLiveNameCheck(fullName, activeCompanions, phone);
                     }}
                     placeholder="081234567890"
                     aria-invalid={Boolean(errors.phone)}
@@ -789,7 +831,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                                 onChange={(e) => handleCompanionChange(idx, e.target.value)}
                                 onBlur={() => {
                                   const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
-                                  void runLiveNameCheck(fullName, activeCompanions);
+                                  void runLiveNameCheck(fullName, activeCompanions, phone);
                                 }}
                                 placeholder={`Pendamping ke-${idx + 1}`}
                                 aria-invalid={Boolean(compError)}
@@ -865,6 +907,20 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             </div>
           )}
 
+          {duplicatePhoneNotice && !errors.general && (
+            <div
+              role="alert"
+              data-testid="duplicate-phone-notice"
+              className="flex items-start gap-3 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-sm"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-semibold mb-0.5">Nomor Telepon Sudah Terdaftar di Database</p>
+                <p>{duplicatePhoneNotice}</p>
+              </div>
+            </div>
+          )}
+
           {allSessionsClosed && (
             <div
               role="status"
@@ -888,13 +944,19 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               </p>
               <p className="text-xs text-[#78716C] leading-relaxed">
                 {checkingNames
-                  ? 'Memeriksa ketersediaan nama di database...'
+                  ? 'Memeriksa ketersediaan nama & nomor telepon di database...'
                   : 'Dengan mendaftar, Anda bersedia hadir 15 menit sebelum ibadah dimulai bersama seluruh anggota rombongan.'}
               </p>
             </div>
             <button
               type="submit"
-              disabled={submitting || Boolean(duplicateNotice) || Boolean(duplicateNameNotice) || allSessionsClosed}
+              disabled={
+                submitting ||
+                Boolean(duplicateNotice) ||
+                Boolean(duplicateNameNotice) ||
+                Boolean(duplicatePhoneNotice) ||
+                allSessionsClosed
+              }
               className="inline-flex items-center justify-center gap-2 px-7 py-3.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7F1D1D]"
             >
               {submitting ? (

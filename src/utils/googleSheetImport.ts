@@ -313,6 +313,7 @@ export interface SheetNameRecord {
   emailHash: string;
   fullName: string;
   companions: string[];
+  phone: string;
 }
 
 export function extractNameRecordsFromSheetCsv(csvText: string): SheetNameRecord[] {
@@ -336,6 +337,7 @@ export function extractNameRecordsFromSheetCsv(csvText: string): SheetNameRecord
       continue;
     }
 
+    const phone = sanitizeSheetPhone(String(row[columns.phoneIdx] ?? ''));
     const seatCount = parseSheetSeatCount(String(row[columns.seatCountIdx] ?? '1'));
     const rawCompanionCell = String(row[columns.companionsIdx] ?? '')
       .replace(/^'+/, '')
@@ -349,6 +351,7 @@ export function extractNameRecordsFromSheetCsv(csvText: string): SheetNameRecord
       emailHash: `sheet-${i + 1}`,
       fullName,
       companions,
+      phone,
     });
   }
 

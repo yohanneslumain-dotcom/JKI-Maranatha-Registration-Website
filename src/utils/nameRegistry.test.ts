@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildNameIndexFromRecords,
+  buildPhoneIndexFromRecords,
   findIntraFormDuplicateNames,
   findRegisteredNameConflicts,
+  findRegisteredPhoneConflict,
   formatDuplicateNameWarning,
+  formatDuplicatePhoneWarning,
   isPlaceholderCompanionName,
   normalizePersonName,
+  normalizePhoneKey,
 } from './nameRegistry';
 import { extractNameRecordsFromSheetCsv } from './googleSheetImport';
 
@@ -149,5 +153,36 @@ test('extractNameRecordsFromSheetCsv feeds direct Sheet fallback conflict detect
   assert.equal(budhiConflict[0].registeredBy, 'Olly Landa Laloan');
   assert.equal(budhiConflict[1].registeredBy, 'Olly Landa Laloan');
 });
+
+test('normalizePhoneKey and findRegisteredPhoneConflict block duplicate phones across 0/+62/8 formats', () => {
+  assert.equal(normalizePhoneKey('0812-3456-7890'), '081234567890');
+  assert.equal(normalizePhoneKey('+62 812 3456 7890'), '081234567890');
+  assert.equal(normalizePhoneKey('6281234567890'), '081234567890');
+  assert.equal(normalizePhoneKey('81234567890'), '081234567890');
+
+  const csv = [
+    'Timestamp,Nama Lengkap,Nomor WhatsApp / HP,Sesi Ibadah,Jumlah Kursi,Nama Anggota Rombongan,Alamat Email',
+    '10/12/2026 09:00:00,Levi,81122334455,Ibadah Pagi (08.00 WIB),1,,',
+    '10/12/2026 09:05:00,Olly Landa Laloan,0822-3344-5566,Ibadah Sore (17.00 WIB),1,,',
+  ].join('\n');
+
+  const records = extractNameRecordsFromSheetCsv(csv);
+  const phoneIndex = buildPhoneIndexFromRecords(records);
+
+  const conflict1 = findRegisteredPhoneConflict('081122334455', phoneIndex);
+  assert.ok(conflict1);
+  assert.equal(conflict1.registeredBy, 'Levi');
+  assert.match(
+    formatDuplicatePhoneWarning(conflict1),
+    /Nomor telepon "081122334455" sudah didaftarkan oleh pendaftar Levi/
+  );
+
+  const conflict2 = findRegisteredPhoneConflict('0822 3344 5566', phoneIndex);
+  assert.ok(conflict2);
+  assert.equal(conflict2.registeredBy, 'Olly Landa Laloan');
+
+  assert.equal(findRegisteredPhoneConflict('089988776655', phoneIndex), null);
+});
+
 
 

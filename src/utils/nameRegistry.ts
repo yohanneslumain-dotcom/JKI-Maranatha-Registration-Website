@@ -10,6 +10,7 @@ export interface NameSourceRecord {
   emailHash?: string;
   fullName: string;
   companions: string[];
+  phone?: string;
 }
 
 export interface NameConflict {
@@ -18,6 +19,17 @@ export interface NameConflict {
   inputName: string;
   registeredBy: string;
   role: 'primary' | 'companion';
+}
+
+export interface PhoneRegistryEntry {
+  normalizedPhone: string;
+  registeredBy: string;
+  sourceEmailHash?: string;
+}
+
+export interface PhoneConflict {
+  inputPhone: string;
+  registeredBy: string;
 }
 
 const PLACEHOLDER_COMPANION_REGEX =
@@ -241,3 +253,69 @@ export function findIntraFormDuplicateNames(
 
   return errors;
 }
+
+export function normalizePhoneKey(rawPhone: string): string {
+  const digitsOnly = String(rawPhone ?? '').replace(/\D/g, '');
+  if (digitsOnly.length < 7 || digitsOnly.length > 17) {
+    return '';
+  }
+
+  let normalized = digitsOnly;
+  if (normalized.startsWith('62') && normalized.length >= 9) {
+    normalized = `0${normalized.slice(2)}`;
+  } else if (!normalized.startsWith('0') && /^[1-9]/.test(normalized)) {
+    normalized = `0${normalized}`;
+  }
+
+  if (normalized.length < 8 || normalized.length > 16) {
+    return '';
+  }
+
+  return normalized;
+}
+
+export function buildPhoneIndexFromRecords(
+  records: NameSourceRecord[]
+): Map<string, PhoneRegistryEntry> {
+  const index = new Map<string, PhoneRegistryEntry>();
+
+  for (const rec of records) {
+    const phoneKey = normalizePhoneKey(rec.phone ?? '');
+    if (!phoneKey) continue;
+
+    const registeredBy = rec.fullName.trim().replace(/\s+/g, ' ');
+    if (registeredBy.length < 2) continue;
+
+    if (!index.has(phoneKey)) {
+      index.set(phoneKey, {
+        normalizedPhone: phoneKey,
+        registeredBy,
+        sourceEmailHash: rec.emailHash,
+      });
+    }
+  }
+
+  return index;
+}
+
+export function findRegisteredPhoneConflict(
+  rawPhone: string,
+  phoneIndex: Map<string, PhoneRegistryEntry>
+): PhoneConflict | null {
+  const trimmed = String(rawPhone ?? '').trim();
+  const phoneKey = normalizePhoneKey(trimmed);
+  if (!phoneKey) return null;
+
+  const match = phoneIndex.get(phoneKey);
+  if (!match) return null;
+
+  return {
+    inputPhone: trimmed,
+    registeredBy: match.registeredBy,
+  };
+}
+
+export function formatDuplicatePhoneWarning(conflict: PhoneConflict): string {
+  return `Nomor telepon "${conflict.inputPhone}" sudah didaftarkan oleh pendaftar ${conflict.registeredBy} dan tidak dapat didaftarkan lagi.`;
+}
+

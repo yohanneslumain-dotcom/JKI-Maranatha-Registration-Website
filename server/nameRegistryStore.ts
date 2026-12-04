@@ -5,10 +5,14 @@ import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, getFirestore, type Firestore } from 'firebase/firestore';
 import {
   buildNameIndexFromRecords,
+  buildPhoneIndexFromRecords,
   findRegisteredNameConflicts,
+  findRegisteredPhoneConflict,
   type NameConflict,
   type NameRegistryEntry,
   type NameSourceRecord,
+  type PhoneConflict,
+  type PhoneRegistryEntry,
 } from '../src/utils/nameRegistry.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -91,6 +95,7 @@ class NameRegistryStore {
           emailHash: d.id,
           fullName,
           companions: Array.isArray(data.companions) ? data.companions.map(String) : [],
+          phone: typeof data.phone === 'string' ? data.phone.trim() : undefined,
         };
       }
       this.firestoreRecords = nextMap;
@@ -125,6 +130,7 @@ class NameRegistryStore {
         emailHash: key,
         fullName: String(rec.fullName ?? '').trim(),
         companions: Array.isArray(rec.companions) ? rec.companions.map(String) : [],
+        phone: typeof rec.phone === 'string' ? rec.phone.trim().slice(0, 30) : undefined,
       };
     });
     this.sheetRecords = next;
@@ -142,10 +148,12 @@ class NameRegistryStore {
       const companions = Array.isArray(rec.companions)
         ? rec.companions.slice(0, 4).map((c) => String(c ?? '').trim().slice(0, 120))
         : [];
+      const phone = typeof rec.phone === 'string' ? rec.phone.trim().slice(0, 30) : undefined;
       next[hash] = {
         emailHash: hash,
         fullName,
         companions,
+        phone,
       };
     }
     this.firestoreRecords = next;
@@ -157,6 +165,7 @@ class NameRegistryStore {
     emailHash: string;
     fullName: string;
     companions: string[];
+    phone?: string;
   }): Promise<boolean> {
     await this.ensureLoaded();
     const hash = payload.emailHash.trim().toLowerCase();
@@ -189,17 +198,25 @@ class NameRegistryStore {
       emailHash: hash,
       fullName: payload.fullName.trim().slice(0, 120),
       companions: payload.companions.slice(0, 4).map((c) => c.trim().slice(0, 120)),
+      phone: typeof payload.phone === 'string' ? payload.phone.trim().slice(0, 30) : undefined,
     };
     await this.persist();
     return true;
   }
 
-  private buildCombinedIndex(): Map<string, NameRegistryEntry> {
-    const combined: NameSourceRecord[] = [
+  private getCombinedRecords(): NameSourceRecord[] {
+    return [
       ...Object.values(this.firestoreRecords),
       ...Object.values(this.sheetRecords),
     ];
-    return buildNameIndexFromRecords(combined);
+  }
+
+  private buildCombinedIndex(): Map<string, NameRegistryEntry> {
+    return buildNameIndexFromRecords(this.getCombinedRecords());
+  }
+
+  private buildCombinedPhoneIndex(): Map<string, PhoneRegistryEntry> {
+    return buildPhoneIndexFromRecords(this.getCombinedRecords());
   }
 
   public async checkConflicts(input: {
@@ -209,6 +226,19 @@ class NameRegistryStore {
     await this.ensureLoaded();
     const index = this.buildCombinedIndex();
     return findRegisteredNameConflicts(input, index);
+  }
+
+  public async checkAllConflicts(input: {
+    fullName: string;
+    companions: string[];
+    phone?: string;
+  }): Promise<{ conflicts: NameConflict[]; phoneConflict: PhoneConflict | null }> {
+    await this.ensureLoaded();
+    const conflicts = findRegisteredNameConflicts(input, this.buildCombinedIndex());
+    const phoneConflict = input.phone
+      ? findRegisteredPhoneConflict(input.phone, this.buildCombinedPhoneIndex())
+      : null;
+    return { conflicts, phoneConflict };
   }
 }
 

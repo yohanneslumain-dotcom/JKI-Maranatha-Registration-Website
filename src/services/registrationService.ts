@@ -15,10 +15,13 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { EVENT_INFO, GOOGLE_SHEET_CONFIG, ServiceId } from '../constants/eventConfig';
 import {
   buildNameIndexFromRecords,
+  buildPhoneIndexFromRecords,
   findRegisteredNameConflicts,
+  findRegisteredPhoneConflict,
   type NameConflict,
   type NameRegistryEntry,
   type NameSourceRecord,
+  type PhoneConflict,
 } from '../utils/nameRegistry';
 import { extractNameRecordsFromSheetCsv } from '../utils/googleSheetImport';
 import {
@@ -153,6 +156,7 @@ function readLocalNameCache(): NameSourceRecord[] {
         emailHash: typeof item.emailHash === 'string' ? item.emailHash : undefined,
         fullName: String(item.fullName ?? ''),
         companions: Array.isArray(item.companions) ? item.companions.map(String) : [],
+        phone: typeof item.phone === 'string' ? item.phone : undefined,
       }))
       .filter((item) => item.fullName.trim().length >= 2);
   } catch {
@@ -212,27 +216,29 @@ async function fetchDirectSheetNameRecords(): Promise<NameSourceRecord[]> {
 export async function checkNamesWithDirectFallback(input: {
   fullName: string;
   companions: string[];
-}): Promise<{ verified: boolean; conflicts: NameConflict[] }> {
+  phone?: string;
+}): Promise<{ verified: boolean; conflicts: NameConflict[]; phoneConflict: PhoneConflict | null }> {
   try {
     const sheetRecords = await fetchDirectSheetNameRecords();
     const localRecords = readLocalNameCache();
-    const index: Map<string, NameRegistryEntry> = buildNameIndexFromRecords([
-      ...localRecords,
-      ...sheetRecords,
-    ]);
+    const combinedRecords = [...localRecords, ...sheetRecords];
+    const index: Map<string, NameRegistryEntry> = buildNameIndexFromRecords(combinedRecords);
+    const phoneIndex = buildPhoneIndexFromRecords(combinedRecords);
     return {
       verified: true,
       conflicts: findRegisteredNameConflicts(input, index),
+      phoneConflict: input.phone ? findRegisteredPhoneConflict(input.phone, phoneIndex) : null,
     };
   } catch {
-    return { verified: false, conflicts: [] };
+    return { verified: false, conflicts: [], phoneConflict: null };
   }
 }
 
 export async function checkNamesRegisteredStrict(input: {
   fullName: string;
   companions: string[];
-}): Promise<{ verified: boolean; conflicts: NameConflict[] }> {
+  phone?: string;
+}): Promise<{ verified: boolean; conflicts: NameConflict[]; phoneConflict: PhoneConflict | null }> {
   try {
     const res = await fetch('/api/registrations/check-names', {
       method: 'POST',
@@ -242,23 +248,36 @@ export async function checkNamesRegisteredStrict(input: {
     });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
-      const body = (await res.json()) as { conflicts?: NameConflict[] };
+      const body = (await res.json()) as {
+        conflicts?: NameConflict[];
+        phoneConflict?: PhoneConflict | null;
+      };
       const apiConflicts = Array.isArray(body.conflicts) ? body.conflicts : [];
-      if (apiConflicts.length > 0) {
-        return { verified: true, conflicts: apiConflicts };
-      }
+      const apiPhoneConflict = body.phoneConflict ?? null;
+
       // Also merge any locally recorded web registrations on this device
       const localRecords = readLocalNameCache();
+      let mergedConflicts = apiConflicts;
+      let mergedPhoneConflict = apiPhoneConflict;
       if (localRecords.length > 0) {
-        const localConflicts = findRegisteredNameConflicts(
-          input,
-          buildNameIndexFromRecords(localRecords)
-        );
-        if (localConflicts.length > 0) {
-          return { verified: true, conflicts: localConflicts };
+        if (mergedConflicts.length === 0) {
+          mergedConflicts = findRegisteredNameConflicts(
+            input,
+            buildNameIndexFromRecords(localRecords)
+          );
+        }
+        if (!mergedPhoneConflict && input.phone) {
+          mergedPhoneConflict = findRegisteredPhoneConflict(
+            input.phone,
+            buildPhoneIndexFromRecords(localRecords)
+          );
         }
       }
-      return { verified: true, conflicts: [] };
+      return {
+        verified: true,
+        conflicts: mergedConflicts,
+        phoneConflict: mergedPhoneConflict,
+      };
     }
   } catch {
     // Fall through to direct Google Sheet verification below
@@ -270,6 +289,7 @@ export async function checkNamesRegisteredStrict(input: {
 export async function checkNamesRegistered(input: {
   fullName: string;
   companions: string[];
+  phone?: string;
 }): Promise<NameConflict[]> {
   const result = await checkNamesRegisteredStrict(input);
   return result.conflicts;
@@ -280,12 +300,14 @@ export async function commitRegisteredNamesToServer(record: RegistrationRecord):
     emailHash: record.emailHash,
     fullName: record.fullName,
     companions: record.companions,
+    phone: record.phone,
   });
 
   const payload = JSON.stringify({
     emailHash: record.emailHash,
     fullName: record.fullName,
     companions: record.companions,
+    phone: record.phone,
   });
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -322,6 +344,7 @@ export async function syncAdminNameIndexToServer(records: RegistrationRecord[]):
           emailHash: r.emailHash,
           fullName: r.fullName,
           companions: r.companions,
+          phone: r.phone,
         })),
       }),
     });

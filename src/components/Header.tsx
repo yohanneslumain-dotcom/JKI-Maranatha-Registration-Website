@@ -5,12 +5,14 @@ interface HeaderProps {
   activeView: 'public' | 'admin';
   onGoHome: () => void;
   onJumpToRegister: () => void;
+  onOpenContact: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   activeView,
   onGoHome,
   onJumpToRegister,
+  onOpenContact,
 }) => {
   return (
     <header className="no-print sticky top-0 z-30 bg-[#FAF8F4]/95 backdrop-blur-sm border-b border-[#E6DFD3]">
@@ -63,8 +65,9 @@ export const Header: React.FC<HeaderProps> = ({
           </a>
           <a
             href="#kontak"
-            onClick={() => {
-              if (activeView === 'admin') onGoHome();
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenContact();
             }}
             className="hover:text-[#14362A] transition-colors whitespace-nowrap shrink-0"
           >
