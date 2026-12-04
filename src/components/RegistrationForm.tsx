@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Loader2, Plus, Trash2, Users } from 'lucide-react';
 import { EVENT_INFO, SERVICE_LIST, SERVICES, ServiceId } from '../constants/eventConfig';
 import {
@@ -13,13 +13,17 @@ import {
 } from '../utils/registrationValidation';
 import {
   checkEmailRegistered,
-  checkNamesRegistered,
+  checkNamesRegisteredStrict,
   commitRegisteredNamesToServer,
   DuplicateEmailError,
   QuotaFullError,
   submitChristmasRegistration,
 } from '../services/registrationService';
-import { formatDuplicateNameWarning, NameConflict } from '../utils/nameRegistry';
+import {
+  findIntraFormDuplicateNames,
+  formatDuplicateNameWarning,
+  NameConflict,
+} from '../utils/nameRegistry';
 import { SessionClosedStamp } from './SessionClosedStamp';
 
 interface RegistrationFormProps {
@@ -44,10 +48,19 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   const [companions, setCompanions] = useState<string[]>([]);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
-  const [duplicateNameNotice, setDuplicateNameNotice] = useState<string | null>(null);
+  const [activeDbConflicts, setActiveDbConflicts] = useState<NameConflict[]>([]);
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [checkingNames, setCheckingNames] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const nameCheckSeqRef = useRef(0);
+
+  const duplicateNameNotice = useMemo(
+    () =>
+      activeDbConflicts.length > 0
+        ? activeDbConflicts.map((c) => formatDuplicateNameWarning(c)).join(' ')
+        : null,
+    [activeDbConflicts]
+  );
 
   const allSessionsClosed =
     !calculateQuotaSummary(quotas.pagi).isAvailable &&
@@ -100,63 +113,100 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     };
   };
 
-  const runLiveNameCheck = async (targetFullName: string, targetCompanions: string[]) => {
-    const hasPrimary = targetFullName.trim().length >= 2;
-    const hasCompanions = targetCompanions.some((c) => c.trim().length >= 2);
+  const runLiveNameCheck = useCallback(
+    async (targetFullName: string, targetCompanions: string[]) => {
+      const seq = ++nameCheckSeqRef.current;
+      const hasPrimary = targetFullName.trim().length >= 2;
+      const hasCompanions = targetCompanions.some((c) => c.trim().length >= 2);
+      const intraDuplicates = findIntraFormDuplicateNames(targetFullName, targetCompanions);
+
+      if (!hasPrimary && !hasCompanions) {
+        setActiveDbConflicts([]);
+        return;
+      }
+
+      setCheckingNames(true);
+      try {
+        const result = await checkNamesRegisteredStrict({
+          fullName: targetFullName,
+          companions: targetCompanions,
+        });
+        if (seq !== nameCheckSeqRef.current) return;
+
+        setActiveDbConflicts(result.conflicts);
+        setErrors((prev) => {
+          const cleanedCompanions: Record<number, string> = {};
+          if (prev.companions) {
+            for (const [k, v] of Object.entries(prev.companions)) {
+              if (
+                v &&
+                !v.includes('sudah didaftarkan oleh pendaftar') &&
+                !v.includes('sama dengan nama pendaftar utama') &&
+                !v.includes('sudah diisi pada Pendamping')
+              ) {
+                cleanedCompanions[Number(k)] = v;
+              }
+            }
+          }
+          for (const [idxStr, msg] of Object.entries(intraDuplicates)) {
+            cleanedCompanions[Number(idxStr)] = msg;
+          }
+
+          const cleanedBase: ValidationErrors = {
+            ...prev,
+            fullName:
+              prev.fullName && prev.fullName.includes('sudah didaftarkan oleh pendaftar')
+                ? undefined
+                : prev.fullName,
+            companions:
+              Object.keys(cleanedCompanions).length > 0 ? cleanedCompanions : undefined,
+            general: undefined,
+          };
+          return applyNameConflicts(result.conflicts, cleanedBase).nextErrors;
+        });
+      } finally {
+        if (seq === nameCheckSeqRef.current) {
+          setCheckingNames(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Instant debounced live duplicate check as the user types/pastes names
+  useEffect(() => {
+    const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
+    const hasPrimary = fullName.trim().length >= 2;
+    const hasCompanions = activeCompanions.some((c) => c.trim().length >= 2);
     if (!hasPrimary && !hasCompanions) {
-      setDuplicateNameNotice(null);
+      setActiveDbConflicts([]);
       return;
     }
 
-    setCheckingNames(true);
-    try {
-      const conflicts = await checkNamesRegistered({
-        fullName: targetFullName,
-        companions: targetCompanions,
-      });
-      const summaryNotice =
-        conflicts.length > 0
-          ? conflicts.map((c) => formatDuplicateNameWarning(c)).join(' ')
-          : null;
-      setDuplicateNameNotice(summaryNotice);
-      setErrors((prev) => {
-        const cleanedCompanions: Record<number, string> = {};
-        if (prev.companions) {
-          for (const [k, v] of Object.entries(prev.companions)) {
-            if (v && !v.includes('sudah didaftarkan oleh pendaftar')) {
-              cleanedCompanions[Number(k)] = v;
-            }
-          }
-        }
-        const cleanedBase: ValidationErrors = {
-          ...prev,
-          fullName:
-            prev.fullName && prev.fullName.includes('sudah didaftarkan oleh pendaftar')
-              ? undefined
-              : prev.fullName,
-          companions:
-            Object.keys(cleanedCompanions).length > 0 ? cleanedCompanions : undefined,
-          general: undefined,
-        };
-        return applyNameConflicts(conflicts, cleanedBase).nextErrors;
-      });
-    } finally {
-      setCheckingNames(false);
-    }
-  };
+    const timer = window.setTimeout(() => {
+      void runLiveNameCheck(fullName, activeCompanions);
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [fullName, companions, seatCount, runLiveNameCheck]);
 
   const handleSeatCountChange = (nextSeats: number) => {
     const nextList = resizeCompanionsList(companions, nextSeats);
     setSeatCount(nextSeats);
     setCompanions(nextList);
-    setDuplicateNameNotice(null);
+    setActiveDbConflicts((prev) =>
+      prev.filter(
+        (c) =>
+          c.field === 'fullName' ||
+          (typeof c.companionIndex === 'number' && c.companionIndex < nextSeats - 1)
+      )
+    );
     setErrors((prev) => ({
       ...prev,
       seatCount: undefined,
       companions: undefined,
       general: undefined,
     }));
-    void runLiveNameCheck(fullName, nextList);
   };
 
   const handleCompanionChange = (index: number, value: string) => {
@@ -165,7 +215,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       next[index] = value;
       return next;
     });
-    setDuplicateNameNotice(null);
+    setActiveDbConflicts((prev) =>
+      prev.filter((c) => !(c.field === 'companion' && c.companionIndex === index))
+    );
     if (errors.companions?.[index] || errors.general) {
       setErrors((prev) => {
         const nextComp = { ...(prev.companions || {}) };
@@ -184,9 +236,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     const nextCompanions = companions.filter((_, i) => i !== index);
     setCompanions(nextCompanions);
     setSeatCount(1 + nextCompanions.length);
-    setDuplicateNameNotice(null);
+    setActiveDbConflicts((prev) => prev.filter((c) => c.field === 'fullName'));
     setErrors((prev) => ({ ...prev, companions: undefined, general: undefined }));
-    void runLiveNameCheck(fullName, nextCompanions);
   };
 
   const handleAddCompanionRow = () => {
@@ -238,19 +289,37 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     );
 
     if (!validation.valid || !validation.sanitized) {
-      setErrors(validation.errors);
+      const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
+      const quickNameCheck = await checkNamesRegisteredStrict({
+        fullName,
+        companions: activeCompanions,
+      });
+      if (quickNameCheck.verified && quickNameCheck.conflicts.length > 0) {
+        setActiveDbConflicts(quickNameCheck.conflicts);
+        const applied = applyNameConflicts(quickNameCheck.conflicts, validation.errors);
+        setErrors(applied.nextErrors);
+      } else {
+        setErrors(validation.errors);
+      }
       return;
     }
 
     setSubmitting(true);
     try {
-      const conflicts = await checkNamesRegistered({
+      const nameCheck = await checkNamesRegisteredStrict({
         fullName: validation.sanitized.fullName,
         companions: validation.sanitized.companions,
       });
-      if (conflicts.length > 0) {
-        const applied = applyNameConflicts(conflicts, {});
-        setDuplicateNameNotice(applied.summaryNotice);
+      if (!nameCheck.verified) {
+        setErrors({
+          general:
+            'Gagal memverifikasi ketersediaan nama ke database server. Mohon periksa koneksi Anda dan coba tekan Daftar lagi.',
+        });
+        return;
+      }
+      if (nameCheck.conflicts.length > 0) {
+        setActiveDbConflicts(nameCheck.conflicts);
+        const applied = applyNameConflicts(nameCheck.conflicts, {});
         setErrors({
           ...applied.nextErrors,
           general: applied.summaryNotice ?? 'Nama sudah terdaftar sebelumnya.',
@@ -261,7 +330,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       const record = await submitChristmasRegistration(validation.sanitized);
       await commitRegisteredNamesToServer(record);
       setDuplicateNotice(null);
-      setDuplicateNameNotice(null);
+      setActiveDbConflicts([]);
       onSuccess(record);
     } catch (err) {
       if (err instanceof DuplicateEmailError) {
@@ -360,12 +429,15 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     value={fullName}
                     onChange={(e) => {
                       setFullName(e.target.value);
-                      setDuplicateNameNotice(null);
+                      setActiveDbConflicts((prev) => prev.filter((c) => c.field !== 'fullName'));
                       if (errors.fullName || errors.general) {
                         setErrors((prev) => ({ ...prev, fullName: undefined, general: undefined }));
                       }
                     }}
-                    onBlur={() => void runLiveNameCheck(fullName, companions)}
+                    onBlur={() => {
+                      const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
+                      void runLiveNameCheck(fullName, activeCompanions);
+                    }}
                     placeholder="Contoh: Yohanes Pratama"
                     aria-invalid={Boolean(errors.fullName)}
                     className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
@@ -715,7 +787,10 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                                 maxLength={120}
                                 value={compName}
                                 onChange={(e) => handleCompanionChange(idx, e.target.value)}
-                                onBlur={() => void runLiveNameCheck(fullName, companions)}
+                                onBlur={() => {
+                                  const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
+                                  void runLiveNameCheck(fullName, activeCompanions);
+                                }}
                                 placeholder={`Pendamping ke-${idx + 1}`}
                                 aria-invalid={Boolean(compError)}
                                 className={`flex-1 min-w-0 px-3 py-2 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${

@@ -9,6 +9,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import {
+  detectSheetColumns,
   parseAllSheetRows,
   parseCsvRows,
   sha256Hex,
@@ -220,13 +221,23 @@ class GoogleSheetSyncWorker {
     try {
       const rawRows = await this.fetchRawSheetRows();
       const parsedRows = await parseAllSheetRows(rawRows);
+      const sheetColumns = rawRows.length > 0 ? detectSheetColumns(rawRows[0]) : null;
       this.totalSheetRows = parsedRows.length;
       await nameRegistryStore.updateFromSheet(
-        parsedRows.map((row) => ({
-          emailHash: `sheet-${row.rowNumber}`,
-          fullName: row.fullName,
-          companions: row.companions,
-        }))
+        parsedRows.map((row) => {
+          const rawCompanionCell =
+            sheetColumns && rawRows[row.rowNumber - 1]
+              ? String(rawRows[row.rowNumber - 1][sheetColumns.companionsIdx] ?? '').trim()
+              : '';
+          const companionsForIndex = rawCompanionCell
+            ? [...row.companions, rawCompanionCell]
+            : row.companions;
+          return {
+            emailHash: `sheet-${row.rowNumber}`,
+            fullName: row.fullName,
+            companions: companionsForIndex,
+          };
+        })
       );
 
       const db = getWorkerFirestore();

@@ -127,10 +127,10 @@ export async function checkEmailRegistered(
   }
 }
 
-export async function checkNamesRegistered(input: {
+export async function checkNamesRegisteredStrict(input: {
   fullName: string;
   companions: string[];
-}): Promise<NameConflict[]> {
+}): Promise<{ verified: boolean; conflicts: NameConflict[] }> {
   try {
     const res = await fetch('/api/registrations/check-names', {
       method: 'POST',
@@ -139,28 +139,47 @@ export async function checkNamesRegistered(input: {
     });
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/json')) {
-      return [];
+      return { verified: false, conflicts: [] };
     }
     const body = (await res.json()) as { conflicts?: NameConflict[] };
-    return Array.isArray(body.conflicts) ? body.conflicts : [];
+    return {
+      verified: true,
+      conflicts: Array.isArray(body.conflicts) ? body.conflicts : [],
+    };
   } catch {
-    return [];
+    return { verified: false, conflicts: [] };
   }
 }
 
+export async function checkNamesRegistered(input: {
+  fullName: string;
+  companions: string[];
+}): Promise<NameConflict[]> {
+  const result = await checkNamesRegisteredStrict(input);
+  return result.conflicts;
+}
+
 export async function commitRegisteredNamesToServer(record: RegistrationRecord): Promise<void> {
-  try {
-    await fetch('/api/registrations/commit-names', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        emailHash: record.emailHash,
-        fullName: record.fullName,
-        companions: record.companions,
-      }),
-    });
-  } catch {
-    // Non-blocking fallback
+  const payload = JSON.stringify({
+    emailHash: record.emailHash,
+    fullName: record.fullName,
+    companions: record.companions,
+  });
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch('/api/registrations/commit-names', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      });
+      if (res.ok) return;
+    } catch {
+      // Retry briefly once on transient network error
+    }
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   }
 }
 

@@ -164,13 +164,24 @@ class NameRegistryStore {
       return false;
     }
 
+    let lockFound = false;
     try {
       const db = getRegistryFirestore();
-      const lockSnap = await getDoc(doc(db, 'emailLocks', hash));
-      if (!lockSnap.exists()) {
-        return false;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const lockSnap = await getDoc(doc(db, 'emailLocks', hash));
+        if (lockSnap.exists()) {
+          lockFound = true;
+          break;
+        }
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
       }
     } catch {
+      return false;
+    }
+
+    if (!lockFound) {
       return false;
     }
 

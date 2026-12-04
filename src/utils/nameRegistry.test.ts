@@ -87,3 +87,40 @@ test('findIntraFormDuplicateNames flags primary name repeated in companion slot 
   assert.equal(dupErrors[1], undefined);
   assert.match(dupErrors[2] ?? '', /sudah diisi pada Pendamping 2/);
 });
+
+test('findRegisteredNameConflicts catches punctuation, honorific, parenthetical, and dash-separated variants', () => {
+  const index = buildNameIndexFromRecords([
+    {
+      emailHash: 'hash-1',
+      fullName: 'Levi',
+      companions: ['Ella - Levi - tegar - dedik'],
+    },
+    {
+      emailHash: 'hash-2',
+      fullName: 'Olly Landa Laloan',
+      companions: ['Bpk. Budhi Hartono', 'ibu Wiesye elly ( oma )'],
+    },
+    {
+      emailHash: 'hash-3',
+      fullName: 'Gabriel Andi Pratama',
+      companions: ['-Bambang Mariyono Pamungkas', 'jevon.'],
+    },
+  ]);
+
+  const ella = findRegisteredNameConflicts({ fullName: 'Ella', companions: [] }, index);
+  assert.equal(ella.length, 1);
+  assert.equal(ella[0].registeredBy, 'Levi');
+
+  const budhi = findRegisteredNameConflicts({ fullName: 'Budhi Hartono', companions: ['Wiesye Elly'] }, index);
+  assert.equal(budhi.length, 2);
+  assert.equal(budhi[0].registeredBy, 'Olly Landa Laloan');
+  assert.equal(budhi[1].registeredBy, 'Olly Landa Laloan');
+
+  const jevonAndBambang = findRegisteredNameConflicts(
+    { fullName: 'Jevon', companions: ['Bambang Mariyono Pamungkas'] },
+    index
+  );
+  assert.equal(jevonAndBambang.length, 2);
+  assert.equal(jevonAndBambang[0].registeredBy, 'Gabriel Andi Pratama');
+  assert.equal(jevonAndBambang[1].registeredBy, 'Gabriel Andi Pratama');
+});

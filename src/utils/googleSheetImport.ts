@@ -154,11 +154,11 @@ export function normalizeSheetCompanions(
   const cleanedRaw = rawCompanions.replace(/^'+/, '').trim();
   const primaryNormalized = normalizeNameForCompare(primaryFullName);
 
-  const ignoreTokens = new Set(['-', '--', '---', 'sendiri', 'tidak ada', 'none', 'kosong']);
+  const ignoreTokens = new Set(['-', '--', '---', '/', 'sendiri', 'tidak ada', 'none', 'kosong']);
 
   let tokens = cleanedRaw
-    .split(/[,;\n]+|\s+&\s+|\s+dan\s+/i)
-    .map((part) => part.trim())
+    .split(/[,;\n]+|\s+-\s+|\s*\/\s*|\s+&\s+|\s+dan\s+/i)
+    .map((part) => part.replace(/^[\s\-•*]+/, '').trim())
     .filter((part) => part.length > 0 && !ignoreTokens.has(part.toLowerCase()));
 
   // Some form respondents include their own name in "Nama Anggota Rombongan"

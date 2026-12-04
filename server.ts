@@ -44,7 +44,11 @@ function rejectCrossOriginApiRequests(req: Request, res: Response, next: NextFun
   try {
     const originHost = new URL(originHeader).host.toLowerCase();
     const allowedHosts = getAllowedHosts(req);
-    if (!allowedHosts.has(originHost)) {
+    const isTrustedPreviewOrigin =
+      originHost.endsWith('.run.app') ||
+      originHost.startsWith('localhost:') ||
+      originHost.startsWith('127.0.0.1:');
+    if (!allowedHosts.has(originHost) && !isTrustedPreviewOrigin) {
       res.status(403).json({
         error: 'Permintaan lintas domain tidak diizinkan.',
       });
@@ -203,8 +207,14 @@ async function bootstrapServer() {
 
     try {
       const sheetStatus = googleSheetSyncWorker.getStatus();
-      if (sheetStatus.lastSyncAtMs === null) {
-        await googleSheetSyncWorker.syncNow().catch(() => undefined);
+      const isMissing = sheetStatus.lastSyncAtMs === null;
+      const isStale =
+        sheetStatus.lastSyncAtMs !== null && Date.now() - sheetStatus.lastSyncAtMs > 15_000;
+      if (isMissing || isStale) {
+        await Promise.race([
+          googleSheetSyncWorker.syncNow().catch(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, isMissing ? 4000 : 1800)),
+        ]);
       }
       const conflicts = await nameRegistryStore.checkConflicts({ fullName, companions });
       res.json({ conflicts });
