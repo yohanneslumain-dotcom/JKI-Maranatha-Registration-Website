@@ -8,6 +8,7 @@ import {
   isPlaceholderCompanionName,
   normalizePersonName,
 } from './nameRegistry';
+import { extractNameRecordsFromSheetCsv } from './googleSheetImport';
 
 test('normalizePersonName trims, collapses spaces, and lowercases', () => {
   assert.equal(normalizePersonName('  Aurel   Agna  Maretha '), 'aurel agna maretha');
@@ -124,3 +125,29 @@ test('findRegisteredNameConflicts catches punctuation, honorific, parenthetical,
   assert.equal(jevonAndBambang[0].registeredBy, 'Gabriel Andi Pratama');
   assert.equal(jevonAndBambang[1].registeredBy, 'Gabriel Andi Pratama');
 });
+
+test('extractNameRecordsFromSheetCsv feeds direct Sheet fallback conflict detection accurately', () => {
+  const csv = [
+    'Timestamp,Nama Lengkap,Nomor WhatsApp / HP,Sesi Ibadah,Jumlah Kursi,Nama Anggota Rombongan,Alamat Email',
+    '10/12/2026 09:00:00,Levi,081111111111,Ibadah Pagi (08.00 WIB),4,"Ella - Levi - tegar - dedik",',
+    '10/12/2026 09:05:00,Olly Landa Laloan,082222222222,Ibadah Sore (17.00 WIB),3,"Bpk. Budhi Hartono, ibu Wiesye elly ( oma )",',
+  ].join('\n');
+
+  const records = extractNameRecordsFromSheetCsv(csv);
+  assert.equal(records.length, 2);
+
+  const index = buildNameIndexFromRecords(records);
+  const ellaConflict = findRegisteredNameConflicts({ fullName: 'Ella', companions: [] }, index);
+  assert.equal(ellaConflict.length, 1);
+  assert.equal(ellaConflict[0].registeredBy, 'Levi');
+
+  const budhiConflict = findRegisteredNameConflicts(
+    { fullName: 'Jemaat Baru', companions: ['Budhi Hartono', 'Wiesye Elly'] },
+    index
+  );
+  assert.equal(budhiConflict.length, 2);
+  assert.equal(budhiConflict[0].registeredBy, 'Olly Landa Laloan');
+  assert.equal(budhiConflict[1].registeredBy, 'Olly Landa Laloan');
+});
+
+

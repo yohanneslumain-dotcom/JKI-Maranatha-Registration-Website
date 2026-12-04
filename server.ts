@@ -42,6 +42,10 @@ function rejectCrossOriginApiRequests(req: Request, res: Response, next: NextFun
   }
 
   try {
+    if (originHeader === 'null') {
+      next();
+      return;
+    }
     const originHost = new URL(originHeader).host.toLowerCase();
     const allowedHosts = getAllowedHosts(req);
     const isTrustedPreviewOrigin =

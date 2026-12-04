@@ -308,3 +308,50 @@ export async function parseAllSheetRows(
 
   return results;
 }
+
+export interface SheetNameRecord {
+  emailHash: string;
+  fullName: string;
+  companions: string[];
+}
+
+export function extractNameRecordsFromSheetCsv(csvText: string): SheetNameRecord[] {
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) return [];
+
+  const columns = detectSheetColumns(rows[0]);
+  const records: SheetNameRecord[] = [];
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row || !row.some((cell) => cell.trim() !== '')) {
+      continue;
+    }
+
+    const fullName = String(row[columns.fullNameIdx] ?? '')
+      .replace(/^'+/, '')
+      .trim()
+      .slice(0, 120);
+    if (fullName.length < 2) {
+      continue;
+    }
+
+    const seatCount = parseSheetSeatCount(String(row[columns.seatCountIdx] ?? '1'));
+    const rawCompanionCell = String(row[columns.companionsIdx] ?? '')
+      .replace(/^'+/, '')
+      .trim();
+    const normalizedCompanions = normalizeSheetCompanions(rawCompanionCell, seatCount, fullName);
+    const companions = rawCompanionCell
+      ? [...normalizedCompanions, rawCompanionCell]
+      : normalizedCompanions;
+
+    records.push({
+      emailHash: `sheet-${i + 1}`,
+      fullName,
+      companions,
+    });
+  }
+
+  return records;
+}
+

@@ -12,8 +12,15 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { EVENT_INFO, ServiceId } from '../constants/eventConfig';
-import type { NameConflict } from '../utils/nameRegistry';
+import { EVENT_INFO, GOOGLE_SHEET_CONFIG, ServiceId } from '../constants/eventConfig';
+import {
+  buildNameIndexFromRecords,
+  findRegisteredNameConflicts,
+  type NameConflict,
+  type NameRegistryEntry,
+  type NameSourceRecord,
+} from '../utils/nameRegistry';
+import { extractNameRecordsFromSheetCsv } from '../utils/googleSheetImport';
 import {
   buildOptionalPlaceholderEmail,
   generateTicketCode,
@@ -127,6 +134,101 @@ export async function checkEmailRegistered(
   }
 }
 
+const LOCAL_NAME_CACHE_KEY = 'jki_natal_local_registered_names_v1';
+const DIRECT_SHEET_CACHE_TTL_MS = 15_000;
+
+let cachedDirectSheetRecords: NameSourceRecord[] | null = null;
+let cachedDirectSheetFetchedAtMs = 0;
+let directSheetFetchInFlight: Promise<NameSourceRecord[]> | null = null;
+
+function readLocalNameCache(): NameSourceRecord[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(LOCAL_NAME_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is NameSourceRecord => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        emailHash: typeof item.emailHash === 'string' ? item.emailHash : undefined,
+        fullName: String(item.fullName ?? ''),
+        companions: Array.isArray(item.companions) ? item.companions.map(String) : [],
+      }))
+      .filter((item) => item.fullName.trim().length >= 2);
+  } catch {
+    return [];
+  }
+}
+
+function appendLocalNameCache(record: NameSourceRecord): void {
+  try {
+    const existing = readLocalNameCache().filter(
+      (item) => item.emailHash !== record.emailHash
+    );
+    existing.push(record);
+    globalThis.localStorage?.setItem(
+      LOCAL_NAME_CACHE_KEY,
+      JSON.stringify(existing.slice(-200))
+    );
+  } catch {
+    // Ignore storage quota or disabled storage
+  }
+}
+
+async function fetchDirectSheetNameRecords(): Promise<NameSourceRecord[]> {
+  const now = Date.now();
+  if (cachedDirectSheetRecords && now - cachedDirectSheetFetchedAtMs < DIRECT_SHEET_CACHE_TTL_MS) {
+    return cachedDirectSheetRecords;
+  }
+  if (directSheetFetchInFlight) {
+    return directSheetFetchInFlight;
+  }
+
+  directSheetFetchInFlight = (async () => {
+    const csvUrl = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_CONFIG.spreadsheetId}/export?format=csv`;
+    const res = await fetch(csvUrl, {
+      headers: { Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.8' },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    if (text.trimStart().toLowerCase().startsWith('<!doctype html')) {
+      throw new Error('Google Sheet returned HTML');
+    }
+
+    const records: NameSourceRecord[] = extractNameRecordsFromSheetCsv(text);
+
+    cachedDirectSheetRecords = records;
+    cachedDirectSheetFetchedAtMs = Date.now();
+    return records;
+  })().finally(() => {
+    directSheetFetchInFlight = null;
+  });
+
+  return directSheetFetchInFlight;
+}
+
+export async function checkNamesWithDirectFallback(input: {
+  fullName: string;
+  companions: string[];
+}): Promise<{ verified: boolean; conflicts: NameConflict[] }> {
+  try {
+    const sheetRecords = await fetchDirectSheetNameRecords();
+    const localRecords = readLocalNameCache();
+    const index: Map<string, NameRegistryEntry> = buildNameIndexFromRecords([
+      ...localRecords,
+      ...sheetRecords,
+    ]);
+    return {
+      verified: true,
+      conflicts: findRegisteredNameConflicts(input, index),
+    };
+  } catch {
+    return { verified: false, conflicts: [] };
+  }
+}
+
 export async function checkNamesRegisteredStrict(input: {
   fullName: string;
   companions: string[];
@@ -134,21 +236,35 @@ export async function checkNamesRegisteredStrict(input: {
   try {
     const res = await fetch('/api/registrations/check-names', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
-      return { verified: false, conflicts: [] };
+    if (res.ok && contentType.includes('application/json')) {
+      const body = (await res.json()) as { conflicts?: NameConflict[] };
+      const apiConflicts = Array.isArray(body.conflicts) ? body.conflicts : [];
+      if (apiConflicts.length > 0) {
+        return { verified: true, conflicts: apiConflicts };
+      }
+      // Also merge any locally recorded web registrations on this device
+      const localRecords = readLocalNameCache();
+      if (localRecords.length > 0) {
+        const localConflicts = findRegisteredNameConflicts(
+          input,
+          buildNameIndexFromRecords(localRecords)
+        );
+        if (localConflicts.length > 0) {
+          return { verified: true, conflicts: localConflicts };
+        }
+      }
+      return { verified: true, conflicts: [] };
     }
-    const body = (await res.json()) as { conflicts?: NameConflict[] };
-    return {
-      verified: true,
-      conflicts: Array.isArray(body.conflicts) ? body.conflicts : [],
-    };
   } catch {
-    return { verified: false, conflicts: [] };
+    // Fall through to direct Google Sheet verification below
   }
+
+  return checkNamesWithDirectFallback(input);
 }
 
 export async function checkNamesRegistered(input: {
@@ -160,6 +276,12 @@ export async function checkNamesRegistered(input: {
 }
 
 export async function commitRegisteredNamesToServer(record: RegistrationRecord): Promise<void> {
+  appendLocalNameCache({
+    emailHash: record.emailHash,
+    fullName: record.fullName,
+    companions: record.companions,
+  });
+
   const payload = JSON.stringify({
     emailHash: record.emailHash,
     fullName: record.fullName,
@@ -170,6 +292,7 @@ export async function commitRegisteredNamesToServer(record: RegistrationRecord):
     try {
       const res = await fetch('/api/registrations/commit-names', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: payload,
       });
