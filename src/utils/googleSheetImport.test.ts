@@ -71,3 +71,21 @@ test('sanitizeSheetPhone, parseSheetServiceId, and parseSheetSeatCount handle re
   assert.equal(parseSheetServiceId('Pagi (08.00 WIB)'), 'pagi');
   assert.equal(parseSheetSeatCount('5 Kursi (Termasuk saya)'), 5);
 });
+
+test('parseAllSheetRows keeps both rows when two different people share the same email in Google Sheet', async () => {
+  const csv = [
+    'Timestamp,Nama Lengkap,Nomor WhatsApp / HP,Sesi Ibadah,Jumlah Kursi yang Dipesan,Nama Anggota Rombongan,Email address',
+    '22/11/2026 09:08:52,Devi Natalia Setyani,089635785566,Pagi (08.00 WIB),2 Kursi (Termasuk saya),Suami,devinatalia12setyani@gmail.com',
+    '23/11/2026 15:20:30,Veronica Reni (kel. devi natalia),089635785566,Pagi (08.00 WIB),1 Kursi (Hanya sendiri),-,devinatalia12setyani@gmail.com',
+  ].join('\n');
+
+  const parsed1 = await parseAllSheetRows(parseCsvRows(csv));
+  const parsed2 = await parseAllSheetRows(parseCsvRows(csv));
+
+  assert.equal(parsed1.length, 2);
+  assert.equal(parsed1[0].email, 'devinatalia12setyani@gmail.com');
+  assert.equal(parsed1[0].hasPlaceholderEmail, false);
+  assert.match(parsed1[1].email, /^sheetdup\.[a-f0-9]{12}@sheet\.jkimaranatha\.org$/);
+  assert.equal(parsed1[1].hasPlaceholderEmail, true);
+  assert.equal(parsed1[1].email, parsed2[1].email);
+});

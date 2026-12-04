@@ -49,6 +49,8 @@ import {
   updateServiceQuotaAdmin,
 } from '../services/registrationService';
 import {
+  appendMissingRegistrationsToGoogleSheet,
+  fetchServerRawSheetRows,
   getServerSheetSyncStatus,
   importNewRowsFromSheetValues,
   readSheetPreview,
@@ -56,9 +58,9 @@ import {
   SheetsAuthError,
   SheetServerUnavailableError,
   SheetSyncPreview,
-  syncRegistrationsToGoogleSheet,
   triggerServerSheetSyncNow,
 } from '../services/googleSheetsService';
+import { findRecordsMissingFromSheet } from '../utils/googleSheetAppend';
 import {
   buildRegistrationCsv,
   calculateQuotaSummary,
@@ -205,6 +207,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
   // Google Sheets Sync & Preview states
   const [sheetPreview, setSheetPreview] = useState<SheetSyncPreview | null>(null);
+  const [serverSheetRows, setServerSheetRows] = useState<string[][] | null>(null);
+  const [missingForSheet, setMissingForSheet] = useState<RegistrationRecord[] | null>(null);
   const [loadingSheet, setLoadingSheet] = useState(false);
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [pullingSheet, setPullingSheet] = useState(false);
@@ -322,10 +326,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     let cancelled = false;
     const pollStatus = async () => {
       try {
-        const status = await getServerSheetSyncStatus();
+        const [status, rawRows] = await Promise.all([
+          getServerSheetSyncStatus(),
+          fetchServerRawSheetRows().catch(() => null),
+        ]);
         if (!cancelled) {
           setServerSheetSync(status);
           setServerSyncSupported(true);
+          if (rawRows && rawRows.length > 0) {
+            setServerSheetRows(rawRows);
+          }
         }
       } catch (err) {
         if (err instanceof SheetServerUnavailableError) {
@@ -355,6 +365,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       window.clearInterval(timer);
     };
   }, [authReady, user, permissionDenied, sheetsToken, loadingRecords]);
+
+  useEffect(() => {
+    const activeRows = sheetPreview?.rows ?? serverSheetRows;
+    if (loadingRecords || !activeRows || activeRows.length === 0) {
+      setMissingForSheet(null);
+      return;
+    }
+
+    let cancelled = false;
+    findRecordsMissingFromSheet(records, activeRows)
+      .then((missing) => {
+        if (!cancelled) {
+          setMissingForSheet(missing);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMissingForSheet(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [records, loadingRecords, sheetPreview, serverSheetRows]);
 
   const handlePasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -449,13 +484,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     setSyncingSheet(true);
     setSheetStatusMsg(null);
     try {
-      const result = await syncRegistrationsToGoogleSheet(sheetsToken, records);
+      const result = await appendMissingRegistrationsToGoogleSheet(sheetsToken, records);
       const updatedPreview = await readSheetPreview(sheetsToken);
       setSheetPreview(updatedPreview);
+      setServerSheetRows(updatedPreview.rows);
       setShowSyncConfirm(false);
       setSheetStatusMsg({
         type: 'success',
-        text: `Berhasil menyinkronkan ${result.syncedRows} pendaftar ke "${result.meta.title}" (tab ${result.meta.firstSheetTitle}).`,
+        text:
+          result.appendedCount > 0
+            ? `Berhasil menambahkan ${result.appendedCount} pendaftar baru ke baris bawah "${result.meta.title}" (tab ${result.meta.firstSheetTitle}) tanpa mengganti data yang sudah ada.`
+            : `Semua data dari link web sudah ada di "${result.meta.title}" (${result.totalExistingRows} baris), tidak ada baris baru yang perlu ditambahkan.`,
       });
     } catch (err) {
       setShowSyncConfirm(false);
@@ -469,7 +508,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       } else {
         setSheetStatusMsg({
           type: 'error',
-          text: err instanceof Error ? err.message : 'Gagal menyinkronkan data ke Google Sheet.',
+          text: err instanceof Error ? err.message : 'Gagal menambahkan data baru ke Google Sheet.',
         });
       }
     } finally {
@@ -484,6 +523,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       const snapshot = await triggerServerSheetSyncNow();
       setServerSheetSync(snapshot);
       setServerSyncSupported(true);
+      const rawRows = await fetchServerRawSheetRows().catch(() => null);
+      if (rawRows && rawRows.length > 0) {
+        setServerSheetRows(rawRows);
+      }
       if (snapshot.lastError) {
         setSheetStatusMsg({
           type: 'error',
@@ -495,7 +538,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
           text:
             snapshot.lastImportedCount > 0
               ? `Berhasil menarik ${snapshot.lastImportedCount} pendaftar baru dari Google Sheet (${snapshot.totalSheetRows} total baris di Sheet).`
-              : `Data sudah terbaru (${snapshot.totalSheetRows} baris di Google Sheet, tidak ada baris baru yang belum masuk).`,
+              : `Data dari Sheet sudah terbaru (${snapshot.totalSheetRows} baris di Google Sheet, semua sudah masuk ke link).`,
         });
       }
     } catch (err) {
@@ -753,7 +796,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   return (
     <section className="max-w-6xl mx-auto px-5 sm:px-8 py-12">
       {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E6DFD3] mb-8">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-[#E6DFD3] mb-8">
         <div>
           <p className="text-xs font-medium tracking-[0.14em] text-[#785927] mb-1">
             Portal Panitia · {user.email === COMMITTEE_PORTAL_EMAIL ? 'Akses Panitia' : user.email} · {stats.checkedInSeats} kursi hadir
@@ -763,7 +806,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
             data-testid="open-qr-scanner-btn"
@@ -807,7 +850,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
       {/* Google Workspace Integration Panel (Sheet & Gmail QR Dispatch) */}
       <div className="bg-white border border-[#E6DFD3] rounded-xl p-6 mb-8">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div className="flex flex-col gap-5">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-[#14362A]">
               <FileSpreadsheet className="w-5 h-5 shrink-0" aria-hidden="true" />
@@ -815,8 +858,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                 Google Sheet &amp; Kirim QR via Email · {sheetPreview?.meta.title || GOOGLE_SHEET_CONFIG.spreadsheetTitle}
               </h2>
             </div>
-            <p className="text-sm text-[#57534E] leading-relaxed max-w-2xl">
-              Sinkronkan data pendaftar ke Google Sheet, kirimkan E-Tiket QR Code via Gmail (pilih <strong className="text-[#1C1917]">maranathajki@gmail.com</strong>), atau kirim langsung lewat <strong className="text-[#1C1917]">Bot WhatsApp</strong> gratis.
+            <p className="text-sm text-[#57534E] leading-relaxed max-w-3xl">
+              Tarik semua data dari Google Sheet atau tambahkan pendaftar baru dari link web tanpa mengganti isi Sheet, kirim E-Tiket QR via Gmail (<strong className="text-[#1C1917]">maranathajki@gmail.com</strong>), atau lewat <strong className="text-[#1C1917]">Bot WhatsApp</strong> gratis.
             </p>
             {workspaceEmail && (
               <p className="text-xs text-[#14362A] font-medium">
@@ -834,6 +877,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                   ? ` · +${serverSheetSync.totalImportedSinceStart} baru masuk`
                   : ''}
               </p>
+            )}
+            {missingForSheet !== null && (
+              <div className="text-xs tabular-nums space-y-1" data-testid="sheet-append-summary">
+                {missingForSheet.length > 0 ? (
+                  <>
+                    <p className="text-[#92400E] font-medium">
+                      Ada <strong className="text-[#1C1917]">{missingForSheet.length} pendaftar terbaru</strong> dari link ini yang belum masuk ke Google Sheet ({missingForSheet.map((m) => m.fullName).join(', ')}).
+                    </p>
+                    {!sheetsToken && (
+                      <p className="text-[#78716C]">
+                        Klik <strong className="text-[#1C1917]">Sign in with Google (+{missingForSheet.length} ke Sheet)</strong> dengan akun Editor Sheet untuk menambahkan {missingForSheet.length} baris ini ke paling bawah Sheet tanpa mengganti data lama.
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-[#15803D] font-medium">
+                    Semua pendaftar dari link web sudah tercatat di Google Sheet.
+                  </p>
+                )}
+              </div>
             )}
             {sheetPreview && (
               <p className="text-xs text-[#78716C] tabular-nums">
@@ -883,7 +946,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             {!sheetsToken ? (
               <div className="w-full sm:w-auto min-w-[230px]">
                 <GoogleSignInButton
-                  label="Sign in with Google"
+                  label={
+                    missingForSheet && missingForSheet.length > 0
+                      ? `Sign in with Google (+${missingForSheet.length} ke Sheet)`
+                      : 'Sign in with Google'
+                  }
                   onClick={() => void handleConnectWorkspace()}
                 />
               </div>
@@ -903,12 +970,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                 </button>
                 <button
                   type="button"
-                  disabled={syncingSheet || loadingRecords}
+                  data-testid="append-sheet-btn"
+                  disabled={syncingSheet || loadingRecords || (missingForSheet !== null && missingForSheet.length === 0)}
                   onClick={() => setShowSyncConfirm(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#7F1D1D] rounded-lg hover:bg-[#661515] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#785927] rounded-lg hover:bg-[#5E451E] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
-                  <span>Sinkronkan Sheet ({records.length})</span>
+                  <span>
+                    {missingForSheet === null
+                      ? 'Tambahkan Baru ke Sheet'
+                      : missingForSheet.length === 0
+                        ? 'Sheet Sudah Terbaru (0)'
+                        : `Tambahkan ke Sheet (+${missingForSheet.length})`}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1186,7 +1260,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         )}
       </div>
 
-      {/* Google Sheets Overwrite Confirmation Modal (Mandatory explicit user confirmation) */}
+      {/* Google Sheets Append-Only Confirmation Modal (Mandatory explicit user confirmation) */}
       {showSyncConfirm && (
         <div
           role="dialog"
@@ -1199,18 +1273,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
               id="sync-modal-title"
               className="font-serif text-xl font-semibold text-[#14362A] mb-2"
             >
-              Perbarui Google Sheet?
+              Tambahkan Data Baru ke Google Sheet?
             </h2>
-            <p className="text-sm text-[#57534E] leading-relaxed mb-6">
-              Tindakan ini akan memperbarui seluruh isi tab{' '}
+            <p className="text-sm text-[#57534E] leading-relaxed mb-4">
+              Tindakan ini hanya akan{' '}
+              <strong className="text-[#1C1917]">
+                menambahkan {missingForSheet?.length ?? 0} pendaftar baru
+              </strong>{' '}
+              dari link web ke baris paling bawah pada tab{' '}
               <strong className="text-[#1C1917]">
                 {sheetPreview?.meta.firstSheetTitle || 'pertama'}
               </strong>{' '}
-              pada Google Sheet{' '}
-              <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>{' '}
-              dengan <strong className="text-[#1C1917]">{records.length} data pendaftar</strong>{' '}
-              terbaru dari database. Data lama di tab tersebut akan digantikan.
+              di Google Sheet{' '}
+              <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>.{' '}
+              <strong className="text-[#15803D]">
+                Data lama yang sudah ada di Google Sheet tidak akan dihapus atau diganti.
+              </strong>
             </p>
+            {missingForSheet && missingForSheet.length > 0 && (
+              <ul className="max-h-36 overflow-y-auto text-xs bg-[#FAF8F4] border border-[#ECE7DE] rounded-lg p-3 mb-5 space-y-1 text-[#44403C]">
+                {missingForSheet.map((item) => (
+                  <li key={item.emailHash} className="truncate">
+                    • <strong>{item.fullName}</strong> ({item.seatCount} kursi ·{' '}
+                    {item.serviceId === 'pagi' ? 'Pagi' : 'Sore'})
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="flex items-center justify-end gap-3">
               <button
                 type="button"
@@ -1226,7 +1315,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                 onClick={handleConfirmSyncToSheets}
                 className="px-4 py-2 text-sm font-semibold text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] cursor-pointer disabled:opacity-60"
               >
-                {syncingSheet ? 'Menyinkronkan...' : 'Konfirmasi & Sinkronkan'}
+                {syncingSheet ? 'Menambahkan...' : 'Tambahkan ke Sheet'}
               </button>
             </div>
           </div>

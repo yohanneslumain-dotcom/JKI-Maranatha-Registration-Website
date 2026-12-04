@@ -234,6 +234,8 @@ export async function parseAllSheetRows(
 
   const columns = detectSheetColumns(rows[0]);
   const results: ParsedSheetRegistration[] = [];
+  const seenEmails = new Set<string>();
+  const seenEmailNamePairs = new Set<string>();
 
   for (let i = 1; i < rows.length; i += 1) {
     const row = rows[i];
@@ -265,12 +267,26 @@ export async function parseAllSheetRows(
 
     let email = rawEmail;
     let hasPlaceholderEmail = false;
+    const normalizedNameKey = normalizeNameForCompare(fullName);
 
     if (!email || email.length < 5 || email.length > 150 || !EMAIL_REGEX.test(email)) {
       const fingerprint = `${rawTimestamp}|${fullName.toLowerCase()}|${phone.replace(/\D/g, '')}`;
       const shortDigest = (await sha256Hex(fingerprint)).slice(0, 12);
       email = `noemail.${shortDigest}@sheet.jkimaranatha.org`;
       hasPlaceholderEmail = true;
+    } else {
+      const emailNameKey = `${email}|${normalizedNameKey}`;
+      if (seenEmails.has(email) && !seenEmailNamePairs.has(emailNameKey)) {
+        // Another family member/registrant used the same Google Form email:
+        // generate a deterministic alias so Firestore stores every Sheet row.
+        const fingerprint = `${rawTimestamp}|${normalizedNameKey}|${phone.replace(/\D/g, '')}|${email}`;
+        const shortDigest = (await sha256Hex(fingerprint)).slice(0, 12);
+        email = `sheetdup.${shortDigest}@sheet.jkimaranatha.org`;
+        hasPlaceholderEmail = true;
+      } else {
+        seenEmails.add(email);
+        seenEmailNamePairs.add(emailNameKey);
+      }
     }
 
     const companions = normalizeSheetCompanions(rawCompanions, seatCount, fullName);

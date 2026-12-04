@@ -1,8 +1,12 @@
 import { auth } from '../firebase';
 import { GOOGLE_SHEET_CONFIG } from '../constants/eventConfig';
+import {
+  buildAppendRangeA1,
+  buildAppendValuesForSheet,
+  findRecordsMissingFromSheet,
+} from '../utils/googleSheetAppend';
 import { parseAllSheetRows } from '../utils/googleSheetImport';
 import {
-  buildGoogleSheetValues,
   formatSheetRange,
   hashEmailSha256,
   normalizeEmail,
@@ -79,7 +83,7 @@ async function throwSheetsResponseError(res: Response): Promise<never> {
     }
     if (message.toLowerCase().includes('caller does not have permission')) {
       throw new Error(
-        'Akun Google yang masuk belum diberi akses ke Google Sheet "Natal 2026 JKI Maranatha". Bagikan Sheet tersebut ke akun ini sebagai Editor jika ingin sinkronisasi Sheet (kirim email QR tetap bisa digunakan).'
+        'Akun Google yang masuk belum diberi akses ke Google Sheet "Natal 2026 JKI Maranatha". Bagikan Sheet tersebut ke akun ini sebagai Editor jika ingin menambahkan data ke Sheet.'
       );
     }
   }
@@ -121,7 +125,7 @@ export async function readSheetPreview(
   spreadsheetId: string = GOOGLE_SHEET_CONFIG.spreadsheetId
 ): Promise<SheetSyncPreview> {
   const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
-  const range = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1:J2000'));
+  const range = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1:J5000'));
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
   )}/values/${range}`;
@@ -138,64 +142,64 @@ export async function readSheetPreview(
   const rows: string[][] = Array.isArray(data?.values)
     ? data.values.map((r: unknown[]) => r.map((cell) => String(cell ?? '')))
     : [];
+  const nonEmptyResponseCount = rows
+    .slice(1)
+    .filter((r) => r.some((cell) => cell.trim() !== '')).length;
 
   return {
     meta,
-    existingRowCount: Math.max(0, rows.length - 1),
+    existingRowCount: nonEmptyResponseCount,
     rows,
   };
 }
 
-export async function syncRegistrationsToGoogleSheet(
+export async function appendMissingRegistrationsToGoogleSheet(
   accessToken: string,
   records: RegistrationRecord[],
   spreadsheetId: string = GOOGLE_SHEET_CONFIG.spreadsheetId
-): Promise<{ meta: SpreadsheetMeta; syncedRows: number }> {
-  const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
-  const values = buildGoogleSheetValues(records);
+): Promise<{ meta: SpreadsheetMeta; appendedCount: number; totalExistingRows: number }> {
+  const preview = await readSheetPreview(accessToken, spreadsheetId);
+  const missing = await findRecordsMissingFromSheet(records, preview.rows);
 
-  const clearRange = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1:J1000'));
-  const clearUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+  if (missing.length === 0) {
+    return {
+      meta: preview.meta,
+      appendedCount: 0,
+      totalExistingRows: preview.existingRowCount,
+    };
+  }
+
+  const headerRow = preview.rows[0] ?? [];
+  const valuesToAppend = buildAppendValuesForSheet(missing, headerRow);
+  const anchorRangeA1 = buildAppendRangeA1(preview.rows, headerRow);
+
+  const appendRange = encodeURIComponent(
+    formatSheetRange(preview.meta.firstSheetTitle, anchorRangeA1)
+  );
+  const appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
-  )}/values/${clearRange}:clear`;
+  )}/values/${appendRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
 
-  const clearRes = await fetch(clearUrl, {
+  const appendRes = await fetch(appendUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
-  });
-
-  if (!clearRes.ok) {
-    await throwSheetsResponseError(clearRes);
-  }
-
-  const writeRange = encodeURIComponent(formatSheetRange(meta.firstSheetTitle, 'A1'));
-  const writeUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-    spreadsheetId
-  )}/values/${writeRange}?valueInputOption=RAW`;
-
-  const writeRes = await fetch(writeUrl, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
     body: JSON.stringify({
-      range: formatSheetRange(meta.firstSheetTitle, 'A1'),
       majorDimension: 'ROWS',
-      values,
+      values: valuesToAppend,
     }),
   });
 
-  if (!writeRes.ok) {
-    await throwSheetsResponseError(writeRes);
+  if (!appendRes.ok) {
+    await throwSheetsResponseError(appendRes);
   }
 
   return {
-    meta,
-    syncedRows: records.length,
+    meta: preview.meta,
+    appendedCount: missing.length,
+    totalExistingRows: preview.existingRowCount,
   };
 }
 
@@ -238,6 +242,11 @@ export function getServerSheetSyncStatus(): Promise<ServerSheetSyncStatus> {
 
 export function triggerServerSheetSyncNow(): Promise<ServerSheetSyncStatus> {
   return requestSheetServerApi<ServerSheetSyncStatus>('/api/sheets/sync-now', 'POST');
+}
+
+export async function fetchServerRawSheetRows(): Promise<string[][]> {
+  const data = await requestSheetServerApi<{ rows: string[][] }>('/api/sheets/raw-rows', 'GET');
+  return Array.isArray(data.rows) ? data.rows : [];
 }
 
 export async function importNewRowsFromSheetValues(
