@@ -26,6 +26,29 @@ export interface SanitizedRegistrationPayload {
   companions: string[];
 }
 
+export interface AdminRegistrationEditInput {
+  fullName: string;
+  email: string;
+  phone: string;
+  serviceId: ServiceId;
+  seatCount: number;
+  companions: string[];
+  checkedIn: boolean;
+}
+
+export interface SanitizedAdminEditPayload extends SanitizedRegistrationPayload {
+  checkedIn: boolean;
+}
+
+export interface QuotaDeltaResult {
+  sameSession: boolean;
+  oldBookedNext: number;
+  newBookedNext: number;
+  additionalSeatsNeededOnTarget: number;
+  exceedsCapacity: boolean;
+  targetRemainingBeforeEdit: number;
+}
+
 export interface ValidationErrors {
   fullName?: string;
   email?: string;
@@ -266,6 +289,162 @@ export function validateRegistrationInput(
       serviceId: input.serviceId as ServiceId,
       seatCount,
       companions: sanitizedCompanions,
+    },
+  };
+}
+
+export function computeAdminQuotaAdjustments(
+  oldServiceId: ServiceId,
+  oldSeatCount: number,
+  nextServiceId: ServiceId,
+  nextSeatCount: number,
+  quotas: Record<ServiceId, ServiceQuotaState>
+): QuotaDeltaResult {
+  const safeOldSeats = Math.max(1, Math.round(oldSeatCount));
+  const safeNextSeats = Math.max(1, Math.round(nextSeatCount));
+  const oldQuota = quotas[oldServiceId];
+  const nextQuota = quotas[nextServiceId];
+  const nextCapacity = Math.max(1, nextQuota.capacity);
+  const currentNextBooked = Math.max(0, nextQuota.bookedSeats);
+  const targetRemainingBeforeEdit = Math.max(0, nextCapacity - currentNextBooked);
+
+  if (oldServiceId === nextServiceId) {
+    const delta = safeNextSeats - safeOldSeats;
+    const newBookedNext = Math.max(0, currentNextBooked + delta);
+    const exceedsCapacity = delta > 0 && newBookedNext > nextCapacity;
+    return {
+      sameSession: true,
+      oldBookedNext: newBookedNext,
+      newBookedNext,
+      additionalSeatsNeededOnTarget: Math.max(0, delta),
+      exceedsCapacity,
+      targetRemainingBeforeEdit,
+    };
+  }
+
+  const currentOldBooked = Math.max(0, oldQuota.bookedSeats);
+  const oldBookedNext = Math.max(0, currentOldBooked - safeOldSeats);
+  const newBookedNext = currentNextBooked + safeNextSeats;
+  const exceedsCapacity = newBookedNext > nextCapacity;
+
+  return {
+    sameSession: false,
+    oldBookedNext,
+    newBookedNext,
+    additionalSeatsNeededOnTarget: safeNextSeats,
+    exceedsCapacity,
+    targetRemainingBeforeEdit,
+  };
+}
+
+export function validateAdminRegistrationEdit(
+  original: Pick<RegistrationRecord, 'serviceId' | 'seatCount'>,
+  input: AdminRegistrationEditInput,
+  quotas: Record<ServiceId, ServiceQuotaState>
+): { valid: boolean; errors: ValidationErrors; sanitized?: SanitizedAdminEditPayload } {
+  const errors: ValidationErrors = {};
+
+  const fullName = input.fullName.trim();
+  const email = normalizeEmail(input.email);
+  const phone = input.phone.trim();
+  const seatCount = Number(input.seatCount);
+
+  if (fullName.length < 2) {
+    errors.fullName = 'Nama lengkap wajib diisi (minimal 2 karakter).';
+  } else if (fullName.length > 120) {
+    errors.fullName = 'Nama lengkap maksimal 120 karakter.';
+  }
+
+  if (email && (email.length < 5 || email.length > 150 || !EMAIL_REGEX.test(email))) {
+    errors.email = 'Format alamat email tidak valid. Contoh: nama@email.com';
+  }
+
+  const phoneError = validatePhoneInput(phone);
+  if (phoneError) {
+    errors.phone = phoneError;
+  }
+
+  if (input.serviceId !== 'pagi' && input.serviceId !== 'sore') {
+    errors.serviceId = 'Pilih 1 sesi ibadah Natal (Pagi atau Sore).';
+  }
+
+  if (!Number.isInteger(seatCount) || seatCount < 1 || seatCount > EVENT_INFO.maxSeatsPerRegistration) {
+    errors.seatCount = `Jumlah orang harus antara 1 sampai ${EVENT_INFO.maxSeatsPerRegistration} orang.`;
+  }
+
+  const requiredCompanions = Number.isInteger(seatCount) && seatCount > 1 ? seatCount - 1 : 0;
+  const sanitizedCompanions: string[] = [];
+
+  if (requiredCompanions > 0) {
+    const companionErrors: Record<number, string> = {};
+    for (let i = 0; i < requiredCompanions; i += 1) {
+      const name = (input.companions[i] ?? '').trim();
+      if (name.length < 2) {
+        companionErrors[i] = `Nama lengkap pendamping ke-${i + 1} wajib diisi.`;
+      } else if (name.length > 120) {
+        companionErrors[i] = `Nama pendamping ke-${i + 1} maksimal 120 karakter.`;
+      } else if (name === '-' || name === '--') {
+        companionErrors[i] = `Tuliskan nama asli pendamping ke-${i + 1} (bukan tanda strip).`;
+      } else {
+        sanitizedCompanions.push(name);
+      }
+    }
+    const intraDuplicates = findIntraFormDuplicateNames(
+      fullName,
+      input.companions.slice(0, requiredCompanions)
+    );
+    for (const [idxStr, msg] of Object.entries(intraDuplicates)) {
+      const idx = Number(idxStr);
+      if (!companionErrors[idx]) {
+        companionErrors[idx] = msg;
+      }
+    }
+    if (Object.keys(companionErrors).length > 0) {
+      errors.companions = companionErrors;
+    }
+  }
+
+  if ((input.serviceId === 'pagi' || input.serviceId === 'sore') && Number.isInteger(seatCount) && seatCount >= 1) {
+    const quotaDelta = computeAdminQuotaAdjustments(
+      original.serviceId,
+      original.seatCount,
+      input.serviceId,
+      seatCount,
+      quotas
+    );
+    if (quotaDelta.exceedsCapacity) {
+      if (quotaDelta.sameSession) {
+        errors.seatCount = `Sisa kuota pada sesi ini tinggal ${quotaDelta.targetRemainingBeforeEdit} kursi (maksimal total ${original.seatCount + quotaDelta.targetRemainingBeforeEdit} orang untuk peserta ini).`;
+      } else {
+        errors.serviceId = `Sisa kuota pada sesi tujuan tinggal ${quotaDelta.targetRemainingBeforeEdit} kursi (tidak cukup untuk ${seatCount} orang).`;
+      }
+    }
+  }
+
+  const hasErrors =
+    Boolean(errors.fullName) ||
+    Boolean(errors.email) ||
+    Boolean(errors.phone) ||
+    Boolean(errors.serviceId) ||
+    Boolean(errors.seatCount) ||
+    Boolean(errors.general) ||
+    Boolean(errors.companions && Object.keys(errors.companions).length > 0);
+
+  if (hasErrors) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    errors: {},
+    sanitized: {
+      fullName,
+      email,
+      phone,
+      serviceId: input.serviceId,
+      seatCount,
+      companions: sanitizedCompanions,
+      checkedIn: Boolean(input.checkedIn),
     },
   };
 }

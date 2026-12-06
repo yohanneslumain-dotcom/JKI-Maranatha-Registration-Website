@@ -143,26 +143,28 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       // Public atomic registration (no Google sign-in required for congregants;
-      // duplicate email attempts automatically hit 'update' and are rejected)
+      // duplicate email attempts automatically hit 'update' and are rejected).
+      // Admins may also create during atomic email-correction migrations while
+      // preserving checkedIn status.
       allow create: if isValidEmailHash(emailHash) &&
         isValidRegistration(incoming(), emailHash) &&
-        incoming().checkedIn == false &&
+        (isAdmin() || incoming().checkedIn == false) &&
         incoming().createdAt == request.time &&
         existsAfter(/databases/$(database)/documents/emailLocks/$(emailHash)) &&
         existsAfter(/databases/$(database)/documents/serviceQuotas/$(incoming().serviceId)) &&
         getAfter(/databases/$(database)/documents/serviceQuotas/$(incoming().serviceId)).data.lastRegistrationHash == emailHash;
 
-      // Admin check-in toggle only
+      // Admin edit of registrant fields & check-in status (keeps identity, ticketCode, createdAt immutable)
       allow update: if isValidEmailHash(emailHash) &&
         isAdmin() &&
         isValidRegistration(incoming(), emailHash) &&
         incoming().emailHash == existing().emailHash &&
         incoming().email == existing().email &&
-        incoming().serviceId == existing().serviceId &&
-        incoming().seatCount == existing().seatCount &&
         incoming().ticketCode == existing().ticketCode &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['checkedIn']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'phone', 'serviceId', 'seatCount', 'companions', 'checkedIn'
+        ]);
 
       allow delete: if isValidEmailHash(emailHash) && isAdmin();
     }
@@ -177,7 +179,13 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         existsAfter(/databases/$(database)/documents/registrations/$(emailHash));
 
-      allow update: if false;
+      allow update: if isValidEmailHash(emailHash) &&
+        isAdmin() &&
+        isValidEmailLock(incoming(), emailHash) &&
+        incoming().emailHash == existing().emailHash &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['serviceId']);
+
       allow delete: if isValidEmailHash(emailHash) && isAdmin();
     }
 

@@ -26,10 +26,14 @@ import {
 import { extractNameRecordsFromSheetCsv } from '../utils/googleSheetImport';
 import {
   buildOptionalPlaceholderEmail,
+  computeAdminQuotaAdjustments,
   generateTicketCode,
   hashEmailSha256,
+  hasRealEmail,
+  normalizeEmail,
   OPTIONAL_PLACEHOLDER_PHONE,
   RegistrationRecord,
+  SanitizedAdminEditPayload,
   SanitizedRegistrationPayload,
   ServiceQuotaState,
 } from '../utils/registrationValidation';
@@ -165,10 +169,10 @@ function readLocalNameCache(): NameSourceRecord[] {
   }
 }
 
-function appendLocalNameCache(record: NameSourceRecord): void {
+function appendLocalNameCache(record: NameSourceRecord, removeEmailHash?: string): void {
   try {
     const existing = readLocalNameCache().filter(
-      (item) => item.emailHash !== record.emailHash
+      (item) => item.emailHash !== record.emailHash && item.emailHash !== removeEmailHash
     );
     existing.push(record);
     globalThis.localStorage?.setItem(
@@ -498,6 +502,221 @@ export async function toggleRegistrationCheckIn(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateRegistrationAdmin(
+  original: RegistrationRecord,
+  updates: SanitizedAdminEditPayload
+): Promise<RegistrationRecord> {
+  const originalRealEmail = hasRealEmail(original.email) ? normalizeEmail(original.email) : '';
+  const nextRealEmail = updates.email ? normalizeEmail(updates.email) : '';
+  const emailChanged = originalRealEmail !== nextRealEmail;
+
+  const nextEffectiveEmail = emailChanged
+    ? nextRealEmail ||
+      (await buildOptionalPlaceholderEmail(updates.fullName, updates.phone, updates.serviceId))
+    : original.email;
+  const nextHash = emailChanged ? await hashEmailSha256(nextEffectiveEmail) : original.emailHash;
+  const isEmailMigrated = nextHash !== original.emailHash;
+
+  const oldRegRef = doc(db, 'registrations', original.emailHash);
+  const oldLockRef = doc(db, 'emailLocks', original.emailHash);
+  const pagiQuotaRef = doc(db, 'serviceQuotas', 'pagi');
+  const soreQuotaRef = doc(db, 'serviceQuotas', 'sore');
+  const newRegRef = isEmailMigrated ? doc(db, 'registrations', nextHash) : null;
+  const newLockRef = isEmailMigrated ? doc(db, 'emailLocks', nextHash) : null;
+
+  let persistedTicketCode = original.ticketCode;
+  let persistedCreatedAtMs = original.createdAtMs;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [oldRegSnap, oldLockSnap, pagiQuotaSnap, soreQuotaSnap, newLockSnap, newRegSnap] =
+        await Promise.all([
+          tx.get(oldRegRef),
+          tx.get(oldLockRef),
+          tx.get(pagiQuotaRef),
+          tx.get(soreQuotaRef),
+          newLockRef ? tx.get(newLockRef) : Promise.resolve(null),
+          newRegRef ? tx.get(newRegRef) : Promise.resolve(null),
+        ]);
+
+      if (!oldRegSnap.exists()) {
+        throw new Error(
+          'Data peserta tidak lagi ditemukan di database. Muat ulang halaman lalu coba lagi.'
+        );
+      }
+
+      if (isEmailMigrated && (newLockSnap?.exists() || newRegSnap?.exists())) {
+        const dupService = newLockSnap?.data()?.serviceId;
+        throw new DuplicateEmailError(
+          dupService === 'pagi' || dupService === 'sore' ? dupService : undefined
+        );
+      }
+
+      const liveOldData = oldRegSnap.data();
+      const liveOldServiceId: ServiceId = liveOldData.serviceId === 'sore' ? 'sore' : 'pagi';
+      const liveOldSeatCount = Number(liveOldData.seatCount ?? original.seatCount);
+      persistedTicketCode = String(liveOldData.ticketCode ?? original.ticketCode);
+      if (isEmailMigrated) {
+        persistedCreatedAtMs = Date.now();
+      } else if (liveOldData.createdAt instanceof Timestamp) {
+        persistedCreatedAtMs = liveOldData.createdAt.toMillis();
+      }
+
+      const buildLiveQuotaState = (
+        serviceId: ServiceId,
+        snap: typeof pagiQuotaSnap
+      ): ServiceQuotaState => ({
+        serviceId,
+        capacity: snap.exists()
+          ? Number(snap.data().capacity ?? EVENT_INFO.defaultCapacityPerSession)
+          : EVENT_INFO.defaultCapacityPerSession,
+        bookedSeats: snap.exists() ? Number(snap.data().bookedSeats ?? 0) : 0,
+        isOpen: snap.exists() ? Boolean(snap.data().isOpen ?? true) : true,
+      });
+
+      const liveQuotas: Record<ServiceId, ServiceQuotaState> = {
+        pagi: buildLiveQuotaState('pagi', pagiQuotaSnap),
+        sore: buildLiveQuotaState('sore', soreQuotaSnap),
+      };
+
+      const quotaDelta = computeAdminQuotaAdjustments(
+        liveOldServiceId,
+        liveOldSeatCount,
+        updates.serviceId,
+        updates.seatCount,
+        liveQuotas
+      );
+
+      if (quotaDelta.exceedsCapacity) {
+        throw new QuotaFullError(quotaDelta.targetRemainingBeforeEdit, false);
+      }
+
+      const storedPhone = updates.phone || OPTIONAL_PLACEHOLDER_PHONE;
+      const oldQuotaRef = liveOldServiceId === 'pagi' ? pagiQuotaRef : soreQuotaRef;
+      const oldQuotaSnap = liveOldServiceId === 'pagi' ? pagiQuotaSnap : soreQuotaSnap;
+      const targetQuotaRef = updates.serviceId === 'pagi' ? pagiQuotaRef : soreQuotaRef;
+      const targetQuotaSnap = updates.serviceId === 'pagi' ? pagiQuotaSnap : soreQuotaSnap;
+
+      if (!isEmailMigrated) {
+        tx.update(oldRegRef, {
+          fullName: updates.fullName,
+          phone: storedPhone,
+          serviceId: updates.serviceId,
+          seatCount: updates.seatCount,
+          companions: updates.companions,
+          checkedIn: updates.checkedIn,
+        });
+
+        if (liveOldServiceId !== updates.serviceId && oldLockSnap.exists()) {
+          tx.update(oldLockRef, {
+            serviceId: updates.serviceId,
+          });
+        }
+      } else if (newRegRef && newLockRef) {
+        tx.delete(oldRegRef);
+        if (oldLockSnap.exists()) {
+          tx.delete(oldLockRef);
+        }
+        tx.set(newRegRef, {
+          emailHash: nextHash,
+          email: nextEffectiveEmail,
+          fullName: updates.fullName,
+          phone: storedPhone,
+          serviceId: updates.serviceId,
+          seatCount: updates.seatCount,
+          companions: updates.companions,
+          ticketCode: persistedTicketCode,
+          checkedIn: updates.checkedIn,
+          createdAt: serverTimestamp(),
+        });
+        tx.set(newLockRef, {
+          emailHash: nextHash,
+          serviceId: updates.serviceId,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (quotaDelta.sameSession) {
+        if (liveOldSeatCount !== updates.seatCount || isEmailMigrated) {
+          if (targetQuotaSnap.exists()) {
+            tx.update(targetQuotaRef, {
+              bookedSeats: quotaDelta.newBookedNext,
+              lastRegistrationHash: isEmailMigrated ? nextHash : '',
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(targetQuotaRef, {
+              serviceId: updates.serviceId,
+              capacity: EVENT_INFO.defaultCapacityPerSession,
+              bookedSeats: quotaDelta.newBookedNext,
+              isOpen: true,
+              lastRegistrationHash: isEmailMigrated ? nextHash : '',
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } else {
+        if (oldQuotaSnap.exists()) {
+          tx.update(oldQuotaRef, {
+            bookedSeats: quotaDelta.oldBookedNext,
+            lastRegistrationHash: '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (targetQuotaSnap.exists()) {
+          tx.update(targetQuotaRef, {
+            bookedSeats: quotaDelta.newBookedNext,
+            lastRegistrationHash: isEmailMigrated ? nextHash : '',
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(targetQuotaRef, {
+            serviceId: updates.serviceId,
+            capacity: EVENT_INFO.defaultCapacityPerSession,
+            bookedSeats: quotaDelta.newBookedNext,
+            isOpen: true,
+            lastRegistrationHash: isEmailMigrated ? nextHash : '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
+
+    const updatedRecord: RegistrationRecord = {
+      emailHash: nextHash,
+      email: nextEffectiveEmail,
+      fullName: updates.fullName,
+      phone: updates.phone || OPTIONAL_PLACEHOLDER_PHONE,
+      serviceId: updates.serviceId,
+      seatCount: updates.seatCount,
+      companions: updates.companions,
+      ticketCode: persistedTicketCode,
+      checkedIn: updates.checkedIn,
+      createdAtMs: persistedCreatedAtMs,
+    };
+
+    appendLocalNameCache(
+      {
+        emailHash: updatedRecord.emailHash,
+        fullName: updatedRecord.fullName,
+        companions: updatedRecord.companions,
+        phone: updatedRecord.phone,
+      },
+      original.emailHash
+    );
+
+    return updatedRecord;
+  } catch (error) {
+    if (error instanceof DuplicateEmailError || error instanceof QuotaFullError) {
+      throw error;
+    }
+    if (error instanceof Error && error.message.includes('tidak lagi ditemukan')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `registrations/${original.emailHash}`);
   }
 }
 

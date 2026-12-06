@@ -15,11 +15,13 @@ import {
   LogOut,
   Mail,
   MessageCircle,
+  Pencil,
   QrCode,
   RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
+import { EditRegistrationModal } from './EditRegistrationModal';
 import { EmailQrModal } from './EmailQrModal';
 import { QrCheckInModal } from './QrCheckInModal';
 import { TicketQrModal } from './TicketQrModal';
@@ -201,6 +203,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [serviceFilter, setServiceFilter] = useState<'all' | ServiceId>('all');
   const [pendingDelete, setPendingDelete] = useState<RegistrationRecord | null>(null);
+  const [editingRecord, setEditingRecord] = useState<RegistrationRecord | null>(null);
+  const [editSuccessMsg, setEditSuccessMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [qrPreviewRecord, setQrPreviewRecord] = useState<RegistrationRecord | null>(null);
@@ -458,6 +462,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const handleSignOut = async () => {
     setShowQrScanner(false);
     setQrPreviewRecord(null);
+    setEditingRecord(null);
+    setEditSuccessMsg(null);
     setEmailQrTargets(null);
     setWaQrTargets(null);
     await signOutAdmin();
@@ -1167,6 +1173,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         </div>
       </div>
 
+      {editSuccessMsg && (
+        <div
+          role="status"
+          className="mb-5 p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-sm text-[#14532D] flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{editSuccessMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEditSuccessMsg(null)}
+            className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer shrink-0"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
       {/* Registrations Table */}
       <div className="bg-white border border-[#E6DFD3] rounded-xl overflow-hidden">
         {loadingRecords ? (
@@ -1289,8 +1314,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                         <button
                           type="button"
                           disabled={busyId === rec.emailHash}
+                          onClick={() => {
+                            setEditSuccessMsg(null);
+                            setEditingRecord(rec);
+                          }}
+                          aria-label={`Edit pendaftaran ${rec.fullName}`}
+                          title="Edit Data Peserta"
+                          className="p-1.5 rounded-lg border border-[#E6DFD3] text-[#785927] hover:border-[#785927] hover:bg-[#FAF8F4] cursor-pointer disabled:opacity-50"
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyId === rec.emailHash}
                           onClick={() => setPendingDelete(rec)}
                           aria-label={`Hapus pendaftaran ${rec.fullName}`}
+                          title="Hapus Pendaftaran"
                           className="p-1.5 rounded-lg border border-[#E6DFD3] text-[#78716C] hover:text-[#991B1B] hover:border-[#FECACA] cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1450,6 +1490,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             setSentWaHashes((prev) => ({ ...prev, [emailHash]: true }))
           }
           onClose={() => setWaQrTargets(null)}
+        />
+      )}
+
+      {/* Portal-Only Edit Registrant Modal */}
+      {editingRecord && (
+        <EditRegistrationModal
+          record={editingRecord}
+          allRecords={records}
+          quotas={quotas}
+          onSaved={(updated) => {
+            setEditingRecord(null);
+            setEditSuccessMsg(
+              `Data peserta "${updated.fullName}" (${updated.ticketCode}) berhasil diperbarui.`
+            );
+          }}
+          onClose={() => setEditingRecord(null)}
         />
       )}
     </section>

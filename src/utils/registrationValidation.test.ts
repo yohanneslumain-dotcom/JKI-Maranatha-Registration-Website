@@ -7,6 +7,7 @@ import {
   buildTicketQrPayload,
   calculateQuotaSummary,
   canReopenSession,
+  computeAdminQuotaAdjustments,
   EMAIL_HASH_REGEX,
   EMAIL_REGEX,
   findRegistrationByTicketCode,
@@ -24,6 +25,7 @@ import {
   ServiceQuotaState,
   shouldAutoCloseSession,
   TICKET_CODE_REGEX,
+  validateAdminRegistrationEdit,
   validatePhoneInput,
   validateRegistrationInput,
 } from './registrationValidation';
@@ -464,4 +466,93 @@ test('email is optional during registration while invalid non-empty email still 
   assert.ok(!csv.includes('noemail.'));
   assert.ok(csv.includes(',-,081234567890,'));
 });
+
+test('computeAdminQuotaAdjustments computes same-session deltas and cross-session transfers accurately', () => {
+  const sameIncrease = computeAdminQuotaAdjustments('sore', 1, 'sore', 3, defaultQuotas);
+  assert.equal(sameIncrease.sameSession, true);
+  assert.equal(sameIncrease.newBookedNext, 400);
+  assert.equal(sameIncrease.exceedsCapacity, false);
+
+  const sameOverflow = computeAdminQuotaAdjustments('sore', 1, 'sore', 4, defaultQuotas);
+  assert.equal(sameOverflow.exceedsCapacity, true);
+  assert.equal(sameOverflow.targetRemainingBeforeEdit, 2);
+
+  const sameDecrease = computeAdminQuotaAdjustments('sore', 4, 'sore', 1, defaultQuotas);
+  assert.equal(sameDecrease.newBookedNext, 395);
+  assert.equal(sameDecrease.exceedsCapacity, false);
+
+  const moveFits = computeAdminQuotaAdjustments('pagi', 3, 'sore', 2, defaultQuotas);
+  assert.equal(moveFits.sameSession, false);
+  assert.equal(moveFits.oldBookedNext, 117);
+  assert.equal(moveFits.newBookedNext, 400);
+  assert.equal(moveFits.exceedsCapacity, false);
+
+  const moveOverflow = computeAdminQuotaAdjustments('pagi', 3, 'sore', 3, defaultQuotas);
+  assert.equal(moveOverflow.exceedsCapacity, true);
+  assert.equal(moveOverflow.targetRemainingBeforeEdit, 2);
+});
+
+test('validateAdminRegistrationEdit validates fields, companions, optional contact, and closed-session edits', () => {
+  const closedQuotas: Record<'pagi' | 'sore', ServiceQuotaState> = {
+    pagi: { serviceId: 'pagi', capacity: 400, bookedSeats: 400, isOpen: false },
+    sore: { serviceId: 'sore', capacity: 400, bookedSeats: 398, isOpen: true },
+  };
+
+  // Admin can fix a typo or reduce seats even when a session is closed/full
+  const reduceInClosed = validateAdminRegistrationEdit(
+    { serviceId: 'pagi', seatCount: 3 },
+    {
+      fullName: 'Budi Santoso',
+      email: '',
+      phone: '',
+      serviceId: 'pagi',
+      seatCount: 2,
+      companions: ['Ani Santoso'],
+      checkedIn: true,
+    },
+    closedQuotas
+  );
+  assert.equal(reduceInClosed.valid, true);
+  assert.equal(reduceInClosed.sanitized?.email, '');
+  assert.equal(reduceInClosed.sanitized?.phone, '');
+  assert.deepEqual(reduceInClosed.sanitized?.companions, ['Ani Santoso']);
+  assert.equal(reduceInClosed.sanitized?.checkedIn, true);
+
+  // Admin cannot expand beyond capacity
+  const expandInClosed = validateAdminRegistrationEdit(
+    { serviceId: 'pagi', seatCount: 2 },
+    {
+      fullName: 'Budi Santoso',
+      email: 'budi@example.com',
+      phone: '081234567890',
+      serviceId: 'pagi',
+      seatCount: 3,
+      companions: ['Ani Santoso', 'Cinta Santoso'],
+      checkedIn: false,
+    },
+    closedQuotas
+  );
+  assert.equal(expandInClosed.valid, false);
+  assert.ok(expandInClosed.errors.seatCount);
+
+  // Admin edit still blocks missing companion name, intra-form duplicate, and phone missing leading 0
+  const invalidEdit = validateAdminRegistrationEdit(
+    { serviceId: 'pagi', seatCount: 1 },
+    {
+      fullName: 'Budi Santoso',
+      email: 'bukan-email',
+      phone: '81234567890',
+      serviceId: 'sore',
+      seatCount: 2,
+      companions: ['Budi Santoso'],
+      checkedIn: false,
+    },
+    defaultQuotas
+  );
+  assert.equal(invalidEdit.valid, false);
+  assert.ok(invalidEdit.errors.email);
+  assert.ok(invalidEdit.errors.phone);
+  assert.ok(invalidEdit.errors.companions?.[0]);
+});
+
 
