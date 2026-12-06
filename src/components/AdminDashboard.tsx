@@ -26,7 +26,7 @@ import { EmailQrModal } from './EmailQrModal';
 import { QrCheckInModal } from './QrCheckInModal';
 import { TicketQrModal } from './TicketQrModal';
 import { WhatsAppQrModal } from './WhatsAppQrModal';
-import workspaceOAuthConfig from '../../firebase-applet-config.json';
+import { workspaceOAuthConfig } from '../constants/workspaceOAuthConfig';
 import {
   auth,
   clearCachedAccessToken,

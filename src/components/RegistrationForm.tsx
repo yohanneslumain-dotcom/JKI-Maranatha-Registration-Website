@@ -35,7 +35,7 @@ interface RegistrationFormProps {
   onSuccess: (record: RegistrationRecord) => void;
 }
 
-const EXTRA_COMPANION_OPTIONS = [1, 2, 3, 4] as const;
+const TOTAL_GROUP_OPTIONS = [2, 3, 4, 5] as const;
 
 export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   quotas,
@@ -742,42 +742,34 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               <div className="space-y-4 flex-1">
                 <div>
                   <p className="text-sm font-semibold text-[#1C1917] mb-1">
-                    Tambah pendamping (1–4 orang){' '}
+                    Pilih jumlah orang (2–5 orang){' '}
                     <span className="font-normal text-xs text-[#78716C]">(Opsional)</span>
                   </p>
                   <p className="text-xs text-[#78716C] mb-3 leading-relaxed">
-                    Khusus 1 orang (datang sendiri), lewati langkah ini. Jika ingin menambah orang, pilih jumlah tambahannya (anak usia &gt; 2 tahun terhitung 1 orang).
+                    Khusus 1 orang (datang sendiri), lewati langkah ini. Jika membawa rombongan, pilih jumlah peserta (anak usia &gt; 2 tahun terhitung 1 orang).
                   </p>
 
                   <div
                     role="group"
-                    aria-label="Tambah Jumlah Orang (1 sampai 4)"
+                    aria-label="Pilih Jumlah Orang (2 sampai 5)"
                     className="grid grid-cols-2 gap-2.5"
                   >
-                    {EXTRA_COMPANION_OPTIONS.map((extraCount) => {
-                      const targetTotal = extraCount + 1;
-                      const active = seatCount === targetTotal;
+                    {TOTAL_GROUP_OPTIONS.map((totalCount) => {
+                      const active = seatCount === totalCount;
                       return (
                         <button
-                          key={extraCount}
+                          key={totalCount}
                           type="button"
                           aria-pressed={active}
-                          onClick={() => handleSeatCountChange(active ? 1 : targetTotal)}
-                          className={`px-3 py-2.5 rounded-lg border text-center transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14362A] ${
+                          onClick={() => handleSeatCountChange(active ? 1 : totalCount)}
+                          className={`px-3 py-3 rounded-lg border text-center transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14362A] ${
                             active
                               ? 'bg-[#14362A] text-white border-[#14362A]'
                               : 'bg-white text-[#1C1917] border-[#D6CEBE] hover:border-[#14362A]'
                           }`}
                         >
                           <span className="block font-mono text-sm font-semibold tabular-nums">
-                            +{extraCount} Orang
-                          </span>
-                          <span
-                            className={`block text-[11px] mt-0.5 tabular-nums ${
-                              active ? 'text-[#E7E5E4]' : 'text-[#78716C]'
-                            }`}
-                          >
-                            Total {targetTotal} orang
+                            {totalCount} Orang
                           </span>
                         </button>
                       );

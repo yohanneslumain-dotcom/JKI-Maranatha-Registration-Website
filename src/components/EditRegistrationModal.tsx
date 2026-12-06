@@ -192,11 +192,24 @@ export const EditRegistrationModal: React.FC<EditRegistrationModalProps> = ({
       } else if (err instanceof QuotaFullError) {
         setSubmitError(err.message);
       } else {
-        setSubmitError(
+        const rawMsg =
           err instanceof Error
             ? err.message
-            : 'Gagal menyimpan perubahan data peserta. Silakan coba lagi.'
-        );
+            : 'Gagal menyimpan perubahan data peserta. Silakan coba lagi.';
+        let displayMsg = rawMsg;
+        if (rawMsg.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(rawMsg) as { error?: unknown };
+            if (typeof parsed.error === 'string' && parsed.error.trim()) {
+              displayMsg = parsed.error.toLowerCase().includes('insufficient permissions')
+                ? 'Izin penyimpanan database ditolak. Pastikan Anda masuk sebagai panitia dan muat ulang halaman lalu coba lagi.'
+                : parsed.error;
+            }
+          } catch {
+            // Keep raw message if not valid JSON
+          }
+        }
+        setSubmitError(displayMsg);
       }
     } finally {
       setSaving(false);
