@@ -248,7 +248,8 @@ export async function parseAllSheetRows(
       .replace(/^'+/, '')
       .trim()
       .slice(0, 120);
-    const phone = sanitizeSheetPhone(String(row[columns.phoneIdx] ?? ''));
+    const parsedPhone = sanitizeSheetPhone(String(row[columns.phoneIdx] ?? ''));
+    const phone = parsedPhone || '00000000';
     const serviceId = parseSheetServiceId(String(row[columns.serviceIdx] ?? ''));
     const seatCount = parseSheetSeatCount(String(row[columns.seatCountIdx] ?? '1'));
     const rawCompanions = String(row[columns.companionsIdx] ?? '');
@@ -261,7 +262,7 @@ export async function parseAllSheetRows(
         ? String(row[columns.ticketCodeIdx] ?? '').trim().toUpperCase()
         : '';
 
-    if (fullName.length < 2 || !phone || !serviceId) {
+    if (fullName.length < 2 || !serviceId) {
       continue;
     }
 

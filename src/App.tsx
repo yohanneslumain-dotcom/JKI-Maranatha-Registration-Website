@@ -108,9 +108,6 @@ export default function App() {
               <a href="#jadwal" onClick={() => setActiveView('public')} className="hover:text-[#14362A] transition-colors">
                 Jadwal Ibadah
               </a>
-              <a href="#ketentuan" onClick={() => setActiveView('public')} className="hover:text-[#14362A] transition-colors">
-                Ketentuan
-              </a>
               <button
                 type="button"
                 onClick={() => {

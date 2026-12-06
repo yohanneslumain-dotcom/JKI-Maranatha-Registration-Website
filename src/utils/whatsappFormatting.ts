@@ -44,7 +44,7 @@ export function normalizeWhatsAppPhone(rawPhone: string): NormalizedWhatsAppPhon
   if (!stripped) return null;
 
   let digits = stripped.startsWith('+') ? stripped.slice(1) : stripped;
-  if (!/^\d+$/.test(digits)) return null;
+  if (!/^\d+$/.test(digits) || /^0+$/.test(digits)) return null;
 
   if (digits.startsWith('00')) {
     digits = digits.slice(2);

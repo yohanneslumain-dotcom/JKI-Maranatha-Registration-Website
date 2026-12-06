@@ -35,7 +35,7 @@ interface RegistrationFormProps {
   onSuccess: (record: RegistrationRecord) => void;
 }
 
-const SEAT_OPTIONS = [1, 2, 3, 4, 5] as const;
+const EXTRA_COMPANION_OPTIONS = [1, 2, 3, 4] as const;
 
 export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   quotas,
@@ -126,7 +126,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       const seq = ++nameCheckSeqRef.current;
       const hasPrimary = targetFullName.trim().length >= 2;
       const hasCompanions = targetCompanions.some((c) => c.trim().length >= 2);
-      const hasPhoneDigits = targetPhone.replace(/\D/g, '').length >= 8;
+      const phoneDigits = targetPhone.replace(/\D/g, '');
+      const hasPhoneDigits = phoneDigits.length >= 8 && !/^0+$/.test(phoneDigits);
       const intraDuplicates = findIntraFormDuplicateNames(targetFullName, targetCompanions);
 
       if (!hasPrimary && !hasCompanions && !hasPhoneDigits) {
@@ -198,7 +199,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
     const hasPrimary = fullName.trim().length >= 2;
     const hasCompanions = activeCompanions.some((c) => c.trim().length >= 2);
-    const hasPhoneDigits = phone.replace(/\D/g, '').length >= 8;
+    const phoneDigits = phone.replace(/\D/g, '');
+    const hasPhoneDigits = phoneDigits.length >= 8 && !/^0+$/.test(phoneDigits);
     if (!hasPrimary && !hasCompanions && !hasPhoneDigits) {
       setActiveDbConflicts([]);
       setActivePhoneConflict(null);
@@ -381,7 +383,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
           setDuplicateNotice(msg);
           setErrors({ email: msg, general: msg });
         } else {
-          const msg = `Data pendaftaran atas nama ${validation.sanitized.fullName} dan nomor ${validation.sanitized.phone} sudah terdaftar sebelumnya${sessionInfo}.`;
+          const phoneText = validation.sanitized.phone ? ` dan nomor ${validation.sanitized.phone}` : '';
+          const msg = `Data pendaftaran atas nama ${validation.sanitized.fullName}${phoneText} sudah terdaftar sebelumnya${sessionInfo}.`;
           setErrors({ general: msg });
         }
       } else if (err instanceof QuotaFullError) {
@@ -410,7 +413,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             Daftarkan Kehadiran Anda
           </h2>
           <p className="text-sm sm:text-base text-[#57534E] leading-relaxed">
-            Lengkapi ketiga langkah di bawah ini untuk menerima bukti pendaftaran (e-tiket) secara langsung. Alamat email bersifat opsional (jika diisi, 1 email hanya berlaku untuk 1 kali pendaftaran).
+            Lengkapi data dan pilih sesi ibadah di bawah ini untuk menerima e-tiket secara langsung. Khusus 1 orang (datang sendiri), Langkah 03 tidak perlu diisi; alamat email dan nomor WhatsApp bersifat opsional.
           </p>
         </div>
 
@@ -549,13 +552,13 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     htmlFor="reg-phone"
                     className="block text-sm font-semibold text-[#1C1917] mb-1.5"
                   >
-                    Nomor WhatsApp / HP <span className="text-[#991B1B]">*</span>
+                    Nomor WhatsApp / HP{' '}
+                    <span className="font-normal text-xs text-[#78716C]">(Opsional)</span>
                   </label>
                   <input
                     id="reg-phone"
                     name="phone"
                     type="tel"
-                    required
                     maxLength={20}
                     autoComplete="tel"
                     value={phone}
@@ -569,7 +572,11 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                       }
                     }}
                     onBlur={() => {
-                      if (!phone.trim()) return;
+                      if (!phone.trim()) {
+                        setActivePhoneConflict(null);
+                        setErrors((prev) => ({ ...prev, phone: undefined, general: undefined }));
+                        return;
+                      }
                       const phoneErr = validatePhoneInput(phone);
                       if (phoneErr) {
                         setErrors((prev) => ({ ...prev, phone: phoneErr }));
@@ -577,7 +584,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                       const activeCompanions = seatCount > 1 ? companions.slice(0, seatCount - 1) : [];
                       void runLiveNameCheck(fullName, activeCompanions, phone);
                     }}
-                    placeholder="081234567890"
+                    placeholder="081234567890 (boleh dikosongkan)"
                     aria-invalid={Boolean(errors.phone)}
                     className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white text-[#1C1917] placeholder:text-[#A8A29E] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14362A]/20 ${
                       errors.phone
@@ -596,7 +603,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                     </p>
                   ) : (
                     <p className="mt-1.5 text-xs text-[#78716C]">
-                      Wajib diawali angka 0 (contoh: 081234567890) untuk pengiriman E-Tiket &amp; konfirmasi.
+                      Opsional — jika diisi, wajib diawali angka 0 (contoh: 081234567890).
                     </p>
                   )}
                 </div>
@@ -717,59 +724,60 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               </div>
             </fieldset>
 
-            {/* Card 3 (Right): Jumlah Kursi & Anggota Rombongan */}
+            {/* Card 3 (Right): Tambah Anggota Rombongan (Opsional, 1-4) */}
             <fieldset
               data-testid="card-seats-companions"
               className="bg-white border border-[#E6DFD3] rounded-xl p-6 flex flex-col gap-5"
             >
-              <legend className="sr-only">03. Jumlah Kursi & Anggota Rombongan</legend>
+              <legend className="sr-only">03. Tambah Anggota Rombongan (Opsional)</legend>
               <div className="pb-3 border-b border-[#ECE7DE] lg:min-h-[4.25rem] flex flex-col justify-end">
                 <p className="text-xs font-medium text-[#78716C] mb-1 tabular-nums">
-                  Langkah 03 · Maks. 5 kursi / pendaftaran
+                  Langkah 03 · Opsional (jika bawa pendamping)
                 </p>
                 <h3 className="font-serif text-lg font-semibold text-[#14362A] leading-snug">
-                  Jumlah Kursi &amp; Anggota Rombongan
+                  Tambah Anggota Rombongan
                 </h3>
               </div>
 
               <div className="space-y-4 flex-1">
                 <div>
                   <p className="text-sm font-semibold text-[#1C1917] mb-1">
-                    Total kursi dipesan (termasuk Anda) <span className="text-[#991B1B]">*</span>
+                    Tambah pendamping (1–4 orang){' '}
+                    <span className="font-normal text-xs text-[#78716C]">(Opsional)</span>
                   </p>
                   <p className="text-xs text-[#78716C] mb-3 leading-relaxed">
-                    Anak usia &gt; 2 tahun terhitung 1 kursi. Jika bersama orang lain, isi nama lengkap setiap pendamping.
+                    Khusus 1 orang (datang sendiri), lewati langkah ini. Jika ingin menambah orang, pilih jumlah tambahannya (anak usia &gt; 2 tahun terhitung 1 orang).
                   </p>
 
                   <div
-                    role="radiogroup"
-                    aria-label="Jumlah Kursi yang Dipesan"
-                    className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+                    role="group"
+                    aria-label="Tambah Jumlah Orang (1 sampai 4)"
+                    className="grid grid-cols-2 gap-2.5"
                   >
-                    {SEAT_OPTIONS.map((count) => {
-                      const active = seatCount === count;
+                    {EXTRA_COMPANION_OPTIONS.map((extraCount) => {
+                      const targetTotal = extraCount + 1;
+                      const active = seatCount === targetTotal;
                       return (
                         <button
-                          key={count}
+                          key={extraCount}
                           type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => handleSeatCountChange(count)}
-                          className={`px-2.5 py-2.5 rounded-lg border text-center transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14362A] ${
+                          aria-pressed={active}
+                          onClick={() => handleSeatCountChange(active ? 1 : targetTotal)}
+                          className={`px-3 py-2.5 rounded-lg border text-center transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14362A] ${
                             active
                               ? 'bg-[#14362A] text-white border-[#14362A]'
                               : 'bg-white text-[#1C1917] border-[#D6CEBE] hover:border-[#14362A]'
                           }`}
                         >
                           <span className="block font-mono text-sm font-semibold tabular-nums">
-                            {count} Kursi
+                            +{extraCount} Orang
                           </span>
                           <span
-                            className={`block text-[11px] mt-0.5 ${
+                            className={`block text-[11px] mt-0.5 tabular-nums ${
                               active ? 'text-[#E7E5E4]' : 'text-[#78716C]'
                             }`}
                           >
-                            {count === 1 ? 'Sendiri' : `+${count - 1} orang`}
+                            Total {targetTotal} orang
                           </span>
                         </button>
                       );
@@ -787,23 +795,27 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                 {/* Dynamic Companion Name Inputs */}
                 {seatCount === 1 ? (
                   <div className="pt-4 border-t border-[#ECE7DE] text-xs text-[#57534E] leading-relaxed">
-                    Anda mendaftar untuk <strong className="text-[#1C1917]">1 kursi (datang sendiri)</strong>. Tidak perlu mengisi nama anggota rombongan.
+                    Saat ini terdaftar <strong className="text-[#1C1917]">1 orang (datang sendiri)</strong>. Tidak perlu mengisi langkah ini bila datang sendiri.
                   </div>
                 ) : (
                   <div
                     data-testid="companions-section"
                     className="pt-4 border-t border-[#ECE7DE] space-y-3"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-[#14362A]">
                         <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <h4 className="text-xs font-semibold">
-                          Anggota Rombongan ({seatCount - 1} orang)
+                        <h4 className="text-xs font-semibold tabular-nums">
+                          +{seatCount - 1} Pendamping (Total {seatCount} orang)
                         </h4>
                       </div>
-                      <span className="text-[11px] font-medium text-[#57534E] tabular-nums">
-                        Total {seatCount} kursi
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSeatCountChange(1)}
+                        className="text-[11px] font-medium text-[#7F1D1D] hover:underline underline-offset-4 cursor-pointer"
+                      >
+                        Reset (Sendiri)
+                      </button>
                     </div>
 
                     <p className="text-xs text-[#57534E] leading-relaxed">
@@ -872,7 +884,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                         className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#14362A] hover:underline underline-offset-4 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Tambah 1 pendamping lagi (maks. 5 kursi)</span>
+                        <span>Tambah 1 pendamping lagi (maks. 4 pendamping)</span>
                       </button>
                     )}
                   </div>
@@ -940,7 +952,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               <p className="text-sm font-medium text-[#1C1917] tabular-nums">
                 Ringkasan:{' '}
                 {selectedServiceInfo ? selectedServiceInfo.shortLabel : 'Belum memilih sesi'} ·{' '}
-                {seatCount} kursi
+                {seatCount === 1
+                  ? '1 orang (datang sendiri)'
+                  : `${seatCount} orang (Anda + ${seatCount - 1} pendamping)`}
               </p>
               <p className="text-xs text-[#78716C] leading-relaxed">
                 {checkingNames

@@ -67,6 +67,7 @@ import {
   buildRegistrationCsv,
   calculateQuotaSummary,
   hasRealEmail,
+  hasRealPhone,
   RegistrationRecord,
   ServiceQuotaState,
   shouldAutoCloseSession,
@@ -613,12 +614,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       return (
         rec.fullName.toLowerCase().includes(q) ||
         (hasRealEmail(rec.email) && rec.email.toLowerCase().includes(q)) ||
-        rec.phone.toLowerCase().includes(q) ||
+        (hasRealPhone(rec.phone) && rec.phone.toLowerCase().includes(q)) ||
         rec.ticketCode.toLowerCase().includes(q) ||
         rec.companions.some((c) => c.toLowerCase().includes(q))
       );
     });
   }, [records, searchQuery, serviceFilter]);
+
+  const waEligibleTargets = useMemo(
+    () => filteredRecords.filter((rec) => hasRealPhone(rec.phone)),
+    [filteredRecords]
+  );
 
   const emailEligibleTargets = useMemo(
     () => filteredRecords.filter((rec) => hasRealEmail(rec.email)),
@@ -952,12 +958,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             <button
               type="button"
               data-testid="open-wa-qr-btn"
-              disabled={filteredRecords.length === 0 || loadingRecords}
-              onClick={() => setWaQrTargets(filteredRecords)}
+              disabled={waEligibleTargets.length === 0 || loadingRecords}
+              onClick={() => setWaQrTargets(waEligibleTargets)}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <MessageCircle className="w-4 h-4" aria-hidden="true" />
-              <span>Kirim QR ke WA ({filteredRecords.length})</span>
+              <span>Kirim QR ke WA ({waEligibleTargets.length})</span>
             </button>
 
             <button
@@ -1191,7 +1197,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                     <td className="py-3.5 px-4">
                       <p className="font-semibold text-[#1C1917]">{rec.fullName}</p>
                       <p className="text-xs text-[#57534E]">
-                        {hasRealEmail(rec.email) ? `${rec.email} · ${rec.phone}` : `Tanpa email · ${rec.phone}`}
+                        {hasRealEmail(rec.email) ? rec.email : 'Tanpa email'} ·{' '}
+                        {hasRealPhone(rec.phone) ? rec.phone : 'Tanpa WA'}
                       </p>
                     </td>
                     <td className="py-3.5 px-4 text-xs font-medium text-[#1C1917] whitespace-nowrap">
@@ -1225,17 +1232,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
                         <button
                           type="button"
+                          disabled={!hasRealPhone(rec.phone)}
                           onClick={() => setWaQrTargets([rec])}
                           aria-label={`Kirim QR via WhatsApp ke ${rec.fullName}`}
                           title={
-                            sentWaHashes[rec.emailHash]
-                              ? 'QR WhatsApp sudah dikirim (klik untuk kirim ulang)'
-                              : 'Kirim E-Tiket QR via Bot WhatsApp'
+                            !hasRealPhone(rec.phone)
+                              ? 'Pendaftar ini tidak mencantumkan nomor WhatsApp'
+                              : sentWaHashes[rec.emailHash]
+                                ? 'QR WhatsApp sudah dikirim (klik untuk kirim ulang)'
+                                : 'Kirim E-Tiket QR via Bot WhatsApp'
                           }
-                          className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
-                            sentWaHashes[rec.emailHash]
-                              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
-                              : 'border-[#E6DFD3] text-[#15803D] hover:border-[#15803D]'
+                          className={`p-1.5 rounded-lg border transition-colors ${
+                            !hasRealPhone(rec.phone)
+                              ? 'border-[#ECE7DE] text-[#A8A29E] opacity-50 cursor-not-allowed'
+                              : sentWaHashes[rec.emailHash]
+                                ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D] cursor-pointer'
+                                : 'border-[#E6DFD3] text-[#15803D] hover:border-[#15803D] cursor-pointer'
                           }`}
                         >
                           <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />

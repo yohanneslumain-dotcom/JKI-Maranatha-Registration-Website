@@ -1,5 +1,5 @@
 import { detectSheetColumns, parseAllSheetRows } from './googleSheetImport';
-import { normalizeEmail, RegistrationRecord } from './registrationValidation';
+import { hasRealPhone, normalizeEmail, RegistrationRecord } from './registrationValidation';
 
 const SYNTHETIC_SHEET_EMAIL_REGEX = /^(noemail|sheetdup)\.[a-f0-9]{12}@sheet\.jkimaranatha\.org$/i;
 
@@ -12,6 +12,7 @@ function normalizeNameKey(name: string): string {
 }
 
 function normalizePhoneDigits(phone: string): string {
+  if (!hasRealPhone(phone)) return '';
   const digits = phone.replace(/\D/g, '');
   if (digits.startsWith('62') && digits.length >= 10) {
     return `0${digits.slice(2)}`;
@@ -114,10 +115,11 @@ export function formatRecordAsSheetRow(
       : `${record.seatCount} Kursi (Termasuk saya)`;
   const companionsText = record.companions.length > 0 ? record.companions.join(', ') : '-';
   const emailCell = isSyntheticSheetEmail(record.email) ? '' : record.email;
+  const phoneCell = hasRealPhone(record.phone) ? record.phone : '';
 
   row[cols.timestampIdx] = formatTimestampForGoogleSheet(record.createdAtMs);
   row[cols.fullNameIdx] = record.fullName;
-  row[cols.phoneIdx] = record.phone;
+  row[cols.phoneIdx] = phoneCell;
   row[cols.serviceIdx] = sessionText;
   row[cols.seatCountIdx] = seatLabel;
   row[cols.companionsIdx] = companionsText;

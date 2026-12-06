@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowRight, ChevronDown } from 'lucide-react';
+import { ArrowDown, ArrowRight } from 'lucide-react';
 import {
   EVENT_INFO,
-  REGISTRATION_GUIDELINES,
   SERVICE_LIST,
   ServiceId,
 } from '../constants/eventConfig';
@@ -24,7 +23,6 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 }) => {
   const [heroImgError, setHeroImgError] = useState(false);
   const [serviceImgErrors, setServiceImgErrors] = useState<Record<string, boolean>>({});
-  const [expandedRule, setExpandedRule] = useState<string | null>('01');
 
   return (
     <section id="top" className="no-print border-b border-[#E6DFD3]">
@@ -81,12 +79,6 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                     <span>Isi Formulir Pendaftaran</span>
                     <ArrowDown className="w-4 h-4" aria-hidden="true" />
                   </button>
-                  <a
-                    href="#ketentuan"
-                    className="hidden lg:inline text-sm font-medium text-[#14362A] hover:underline underline-offset-4 whitespace-nowrap"
-                  >
-                    Baca ketentuan pendaftaran
-                  </a>
                 </div>
               </div>
 
@@ -111,7 +103,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   </div>
                   <figcaption className="hidden sm:flex mt-2.5 text-xs text-[#78716C] items-center justify-between gap-4">
                     <span>{EVENT_INFO.venueDisplay}</span>
-                    <span className="tabular-nums">Kuota 400 kursi per sesi · Maks. 5 kursi / pendaftaran</span>
+                    <span className="tabular-nums">Kuota 400 orang per sesi · Maks. 5 orang / pendaftaran</span>
                   </figcaption>
                 </figure>
               </div>
@@ -121,105 +113,17 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           {/* Mobile First-Page Scroll Cue */}
           <div className="lg:hidden pt-3 flex items-center justify-between border-t border-[#E6DFD3]/70 text-xs text-[#78716C]">
             <a
-              href="#ketentuan"
+              href="#jadwal"
               className="inline-flex items-center gap-1.5 font-medium text-[#14362A] hover:underline underline-offset-4"
             >
-              <span>Ketentuan & Jadwal</span>
+              <span>Lihat Jadwal &amp; Kuota Sesi</span>
               <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
             </a>
             <a
-              href="#jadwal"
+              href="#pendaftaran"
               className="font-medium text-[#785927] hover:underline underline-offset-4"
             >
-              Lihat Kuota Sesi
-            </a>
-          </div>
-        </div>
-
-        {/* Page 2 (Mobile) / Terms & Conditions */}
-        <div
-          id="ketentuan"
-          data-testid="hero-terms-conditions"
-          className="scroll-mt-16 py-9 lg:py-0 lg:pb-16 lg:pt-10 border-t border-[#E6DFD3]"
-        >
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-2 md:gap-3 mb-5 md:mb-7">
-            <div>
-              <p className="text-[11px] sm:text-xs font-medium tracking-[0.14em] text-[#785927] mb-1">
-                Ketentuan Pendaftaran · Terms & Conditions
-              </p>
-              <h2 className="font-serif text-2xl sm:text-3xl font-semibold text-[#14362A]">
-                Ketentuan Pendaftaran Ibadah Natal
-              </h2>
-            </div>
-            <p className="text-xs sm:text-sm text-[#57534E] max-w-md">
-              Mohon perhatikan ketentuan berikut sebelum memilih sesi dan mengisi formulir pendaftaran.
-            </p>
-          </div>
-
-          {/* Mobile: Compact Expandable Rules (Fits cleanly on 1 screen) */}
-          <ol className="md:hidden divide-y divide-[#E6DFD3] border-y border-[#E6DFD3]">
-            {REGISTRATION_GUIDELINES.map((item) => {
-              const isOpen = expandedRule === item.index;
-              return (
-                <li key={item.index}>
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    onClick={() => setExpandedRule(isOpen ? null : item.index)}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer"
-                  >
-                    <span className="flex items-baseline gap-2.5 min-w-0">
-                      <span className="font-mono text-xs font-semibold text-[#785927] tabular-nums shrink-0">
-                        {item.index}.
-                      </span>
-                      <span className="text-sm font-semibold text-[#1C1917] truncate">
-                        {item.title}
-                      </span>
-                    </span>
-                    <ChevronDown
-                      className={`w-4 h-4 text-[#78716C] shrink-0 transition-transform duration-200 ${
-                        isOpen ? 'rotate-180 text-[#14362A]' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  {isOpen && (
-                    <p className="pb-3 pl-7 text-xs text-[#57534E] leading-relaxed">
-                      {item.detail}
-                    </p>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-
-          {/* Desktop / Tablet: Full 3-Column Open Grid */}
-          <ol className="hidden md:grid md:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-6">
-            {REGISTRATION_GUIDELINES.map((item) => (
-              <li
-                key={item.index}
-                className="pt-4 border-t border-[#E6DFD3]/80 flex items-baseline gap-3.5"
-              >
-                <span className="font-mono text-xs font-semibold text-[#785927] tabular-nums shrink-0">
-                  {item.index}.
-                </span>
-                <div>
-                  <h3 className="text-sm font-semibold text-[#1C1917] mb-1">{item.title}</h3>
-                  <p className="text-xs sm:text-[13px] text-[#57534E] leading-relaxed">
-                    {item.detail}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ol>
-
-          <div className="md:hidden mt-5 flex items-center justify-between text-xs">
-            <a
-              href="#jadwal"
-              className="inline-flex items-center gap-1.5 font-semibold text-[#14362A] hover:underline underline-offset-4"
-            >
-              <span>Lanjut ke Jadwal & Kuota</span>
-              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+              Formulir Pendaftaran
             </a>
           </div>
         </div>

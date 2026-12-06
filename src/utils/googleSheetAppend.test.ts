@@ -159,3 +159,23 @@ test('findLastNonEmptyRowNumber and buildAppendRangeA1 anchor below blank row 2 
   assert.equal(buildAppendRangeA1([SAMPLE_SHEET_HEADER], SAMPLE_SHEET_HEADER), 'A1:G1');
 });
 
+test('formatRecordAsSheetRow omits placeholder 00000000 phone and deduplicates blank-phone Sheet rows', async () => {
+  const noPhoneRec = makeRecord({
+    fullName: 'Maria Tan',
+    email: 'noemail.abcdef123456@sheet.jkimaranatha.org',
+    phone: '00000000',
+    serviceId: 'pagi',
+    seatCount: 1,
+    companions: [],
+  });
+
+  const row = formatRecordAsSheetRow(noPhoneRec, SAMPLE_SHEET_HEADER);
+  assert.equal(row[2], '');
+
+  const missing = await findRecordsMissingFromSheet([noPhoneRec], [
+    SAMPLE_SHEET_HEADER,
+    ['04/12/2026 15:15:30', 'Maria Tan', '', 'Pagi (08.00 WIB)', '1 Kursi (Hanya sendiri)', '-', ''],
+  ]);
+  assert.equal(missing.length, 0);
+});
+

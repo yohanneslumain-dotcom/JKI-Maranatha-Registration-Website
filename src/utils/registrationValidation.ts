@@ -59,6 +59,7 @@ export interface RegistrationRecord {
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const PHONE_REGEX = /^0[0-9\-\s]{7,19}$/;
 export const PHONE_DIGITS_REGEX = /^0[1-9]\d{6,14}$/;
+export const OPTIONAL_PLACEHOLDER_PHONE = '00000000';
 export const TICKET_CODE_REGEX = /^MRN-[A-Z0-9]{6}$/;
 export const EMAIL_HASH_REGEX = /^[a-f0-9]{64}$/;
 export const SYNTHETIC_PLACEHOLDER_EMAIL_REGEX =
@@ -73,10 +74,16 @@ export function hasRealEmail(email: string): boolean {
   return clean.length > 0 && !SYNTHETIC_PLACEHOLDER_EMAIL_REGEX.test(clean);
 }
 
+export function hasRealPhone(phone: string): boolean {
+  const trimmed = String(phone ?? '').trim();
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 8 && !/^0+$/.test(digits);
+}
+
 export function validatePhoneInput(rawPhone: string): string | undefined {
   const phone = rawPhone.trim();
   if (!phone) {
-    return 'Nomor WhatsApp / HP wajib diisi.';
+    return undefined;
   }
   if (!phone.startsWith('0')) {
     return 'Nomor WhatsApp / HP harus diawali angka 0 (contoh: 081234567890).';
@@ -190,7 +197,7 @@ export function validateRegistrationInput(
   }
 
   if (!Number.isInteger(seatCount) || seatCount < 1 || seatCount > EVENT_INFO.maxSeatsPerRegistration) {
-    errors.seatCount = `Jumlah kursi harus antara 1 sampai ${EVENT_INFO.maxSeatsPerRegistration} kursi.`;
+    errors.seatCount = `Jumlah orang harus antara 1 sampai ${EVENT_INFO.maxSeatsPerRegistration} orang.`;
   }
 
   // Enforce mandatory companion names whenever bringing other people (seatCount > 1)
@@ -297,12 +304,13 @@ export function buildRegistrationCsv(records: RegistrationRecord[]): string {
     const sessionLabel = rec.serviceId === 'pagi' ? 'Sesi 1 (Pagi - 08.00 WIB)' : 'Sesi 2 (Sore - 17.00 WIB)';
     const dateStr = rec.createdAtMs ? new Date(rec.createdAtMs).toLocaleString('id-ID') : '-';
     const displayEmail = hasRealEmail(rec.email) ? neutralizeSpreadsheetFormula(rec.email) : '-';
+    const displayPhone = hasRealPhone(rec.phone) ? rec.phone : '-';
     return [
       rec.ticketCode,
       dateStr,
       neutralizeSpreadsheetFormula(rec.fullName),
       displayEmail,
-      rec.phone,
+      displayPhone,
       sessionLabel,
       rec.seatCount,
       rec.companions.length > 0 ? neutralizeSpreadsheetFormula(rec.companions.join('; ')) : '-',
@@ -352,7 +360,7 @@ export function buildGoogleSheetValues(records: RegistrationRecord[]): (string |
       hasRealEmail(rec.email) ? rec.email : '',
       // Written with valueInputOption=RAW, so the phone stays text (leading
       // zero kept) and names are never evaluated as formulas.
-      rec.phone,
+      hasRealPhone(rec.phone) ? rec.phone : '',
       sessionLabel,
       rec.seatCount,
       rec.companions.length > 0 ? rec.companions.join(', ') : '-',

@@ -267,7 +267,7 @@ export function normalizePhoneKey(rawPhone: string): string {
     normalized = `0${normalized}`;
   }
 
-  if (normalized.length < 8 || normalized.length > 16) {
+  if (normalized.length < 8 || normalized.length > 16 || /^0+$/.test(normalized)) {
     return '';
   }
 

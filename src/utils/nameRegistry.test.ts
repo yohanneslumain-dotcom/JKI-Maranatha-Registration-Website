@@ -182,6 +182,8 @@ test('normalizePhoneKey and findRegisteredPhoneConflict block duplicate phones a
   assert.equal(conflict2.registeredBy, 'Olly Landa Laloan');
 
   assert.equal(findRegisteredPhoneConflict('089988776655', phoneIndex), null);
+  assert.equal(normalizePhoneKey('00000000'), '');
+  assert.equal(findRegisteredPhoneConflict('00000000', phoneIndex), null);
 });
 
 

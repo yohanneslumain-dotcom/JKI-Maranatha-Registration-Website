@@ -31,20 +31,11 @@ export const Header: React.FC<HeaderProps> = ({
           {EVENT_INFO.churchName}
         </a>
 
-        {/* Zone 2: 4 concise single-line navigation links */}
+        {/* Zone 2: Concise single-line navigation links */}
         <nav
           aria-label="Navigasi Utama"
           className="hidden md:flex items-center gap-7 text-sm font-medium text-[#57534E]"
         >
-          <a
-            href="#ketentuan"
-            onClick={() => {
-              if (activeView === 'admin') onGoHome();
-            }}
-            className="hover:text-[#14362A] transition-colors whitespace-nowrap shrink-0"
-          >
-            Ketentuan
-          </a>
           <a
             href="#jadwal"
             onClick={() => {

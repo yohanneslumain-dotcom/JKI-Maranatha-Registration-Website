@@ -14,8 +14,10 @@ import {
   generateTicketCode,
   hashEmailSha256,
   hasRealEmail,
+  hasRealPhone,
   neutralizeSpreadsheetFormula,
   normalizeEmail,
+  OPTIONAL_PLACEHOLDER_PHONE,
   parseScannedTicketCode,
   RegistrationRecord,
   resizeCompanionsList,
@@ -348,7 +350,9 @@ test('findRegistrationByTicketCode locates matching registrant case-insensitivel
   assert.equal(findRegistrationByTicketCode(sampleRecords, ''), null);
 });
 
-test('phone validation enforces leading 0 and accepts valid Indonesian 0-prefixed numbers', () => {
+test('phone is optional when blank, enforces leading 0 when filled, and masks placeholder in exports', () => {
+  assert.equal(validatePhoneInput(''), undefined);
+  assert.equal(validatePhoneInput('   '), undefined);
   assert.ok(validatePhoneInput('81234567890')?.includes('diawali angka 0'));
   assert.ok(validatePhoneInput('6281234567890')?.includes('diawali angka 0'));
   assert.ok(validatePhoneInput('+6281234567890')?.includes('diawali angka 0'));
@@ -358,6 +362,24 @@ test('phone validation enforces leading 0 and accepts valid Indonesian 0-prefixe
   assert.equal(validatePhoneInput('081234567890'), undefined);
   assert.equal(validatePhoneInput('0812-3456-7890'), undefined);
   assert.equal(validatePhoneInput('021 5551234'), undefined);
+
+  assert.equal(hasRealPhone(''), false);
+  assert.equal(hasRealPhone(OPTIONAL_PLACEHOLDER_PHONE), false);
+  assert.equal(hasRealPhone('081234567890'), true);
+
+  const withoutPhone = validateRegistrationInput(
+    {
+      fullName: 'Grace Natalia',
+      email: '',
+      phone: '   ',
+      serviceId: 'pagi',
+      seatCount: 1,
+      companions: [],
+    },
+    defaultQuotas
+  );
+  assert.equal(withoutPhone.valid, true);
+  assert.equal(withoutPhone.sanitized?.phone, '');
 
   const rejectedNoZero = validateRegistrationInput(
     {
@@ -372,6 +394,23 @@ test('phone validation enforces leading 0 and accepts valid Indonesian 0-prefixe
   );
   assert.equal(rejectedNoZero.valid, false);
   assert.match(rejectedNoZero.errors.phone ?? '', /diawali angka 0/i);
+
+  const placeholderRec: RegistrationRecord = {
+    emailHash: 'e'.repeat(64),
+    email: 'noemail.112233445566@sheet.jkimaranatha.org',
+    fullName: 'Grace Natalia',
+    phone: OPTIONAL_PLACEHOLDER_PHONE,
+    serviceId: 'pagi',
+    seatCount: 1,
+    companions: [],
+    ticketCode: 'MRN-OPT999',
+    checkedIn: false,
+    createdAtMs: 1766800000000,
+  };
+  const csv = buildRegistrationCsv([placeholderRec]);
+  assert.ok(!csv.includes(OPTIONAL_PLACEHOLDER_PHONE));
+  const sheetValues = buildGoogleSheetValues([placeholderRec]);
+  assert.equal(sheetValues[1][5], '');
 });
 
 test('email is optional during registration while invalid non-empty email still fails', async () => {

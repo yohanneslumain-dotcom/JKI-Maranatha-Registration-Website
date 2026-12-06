@@ -5,6 +5,7 @@ import { EVENT_INFO, SERVICES } from '../constants/eventConfig';
 import {
   buildTicketQrPayload,
   hasRealEmail,
+  hasRealPhone,
   RegistrationRecord,
 } from '../utils/registrationValidation';
 
@@ -158,8 +159,14 @@ export const TicketConfirmation: React.FC<TicketConfirmationProps> = ({
               </div>
               <div className="py-3.5 flex flex-col sm:flex-row sm:justify-between gap-1">
                 <dt className="text-[#78716C]">Nomor WhatsApp</dt>
-                <dd className="font-mono text-[#1C1917] sm:text-right tabular-nums">
-                  {record.phone}
+                <dd
+                  className={`sm:text-right ${
+                    hasRealPhone(record.phone)
+                      ? 'font-mono text-[#1C1917] tabular-nums'
+                      : 'font-medium text-[#78716C] italic'
+                  }`}
+                >
+                  {hasRealPhone(record.phone) ? record.phone : 'Tidak diisi (opsional)'}
                 </dd>
               </div>
               <div className="py-3.5 flex flex-col sm:flex-row sm:justify-between gap-1">
