@@ -5,6 +5,12 @@ import {
   buildAppendValuesForSheet,
   findRecordsMissingFromSheet,
 } from '../utils/googleSheetAppend';
+import {
+  defaultCheckInTabTitle,
+  planCheckInTabUpdates,
+  resolveCheckInTabTitle,
+} from '../utils/googleSheetCheckIn';
+import { ServiceId } from '../constants/eventConfig';
 import { parseAllSheetRows } from '../utils/googleSheetImport';
 import {
   formatSheetRange,
@@ -18,6 +24,17 @@ export interface SpreadsheetMeta {
   spreadsheetId: string;
   title: string;
   firstSheetTitle: string;
+  sheetTitles: string[];
+}
+
+export interface CheckInSheetSyncResult {
+  pagiTabTitle: string | null;
+  soreTabTitle: string | null;
+  pagiUpdated: number;
+  pagiInserted: number;
+  soreUpdated: number;
+  soreInserted: number;
+  alreadySyncedCount: number;
 }
 
 export interface SheetSyncPreview {
@@ -146,7 +163,10 @@ export async function fetchSpreadsheetMeta(
 
   const data = await res.json();
   const sheets = Array.isArray(data?.sheets) ? data.sheets : [];
-  const firstSheetTitle = sheets[0]?.properties?.title;
+  const sheetTitles: string[] = sheets
+    .map((s: { properties?: { title?: unknown } }) => String(s?.properties?.title ?? '').trim())
+    .filter((t: string) => t.length > 0);
+  const firstSheetTitle = sheetTitles[0];
   if (!firstSheetTitle) {
     throw new Error('Tab sheet pertama tidak ditemukan pada Google Sheet target.');
   }
@@ -154,7 +174,8 @@ export async function fetchSpreadsheetMeta(
   return {
     spreadsheetId,
     title: String(data?.properties?.title || GOOGLE_SHEET_CONFIG.spreadsheetTitle),
-    firstSheetTitle: String(firstSheetTitle),
+    firstSheetTitle,
+    sheetTitles,
   };
 }
 
@@ -239,6 +260,189 @@ export async function appendMissingRegistrationsToGoogleSheet(
     appendedCount: missing.length,
     totalExistingRows: preview.existingRowCount,
   };
+}
+
+async function readSheetTabValues(
+  accessToken: string,
+  spreadsheetId: string,
+  tabTitle: string,
+  rangeA1: string,
+  valueRenderOption: 'FORMATTED_VALUE' | 'FORMULA' = 'FORMATTED_VALUE'
+): Promise<string[][]> {
+  const range = encodeURIComponent(formatSheetRange(tabTitle, rangeA1));
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}/values/${range}?valueRenderOption=${valueRenderOption}`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (!res.ok) {
+    await throwSheetsResponseError(res);
+  }
+
+  const data = await res.json();
+  return Array.isArray(data?.values)
+    ? data.values.map((r: unknown[]) => r.map((cell) => String(cell ?? '')))
+    : [];
+}
+
+async function batchUpdateSheetValues(
+  accessToken: string,
+  spreadsheetId: string,
+  data: { range: string; values: (string | number | boolean)[][] }[]
+): Promise<void> {
+  if (data.length === 0) return;
+
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}/values:batchUpdate`;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      valueInputOption: 'USER_ENTERED',
+      data,
+    }),
+  });
+
+  if (!res.ok) {
+    await throwSheetsResponseError(res);
+  }
+}
+
+async function ensureSessionCheckInTabExists(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitles: string[],
+  serviceId: ServiceId
+): Promise<string> {
+  const existing = resolveCheckInTabTitle(sheetTitles, serviceId);
+  if (existing) {
+    return existing;
+  }
+
+  const newTitle = defaultCheckInTabTitle(serviceId);
+  const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}:batchUpdate`;
+
+  const createRes = await fetch(batchUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      requests: [
+        {
+          addSheet: {
+            properties: {
+              title: newTitle,
+            },
+          },
+        },
+      ],
+    }),
+  });
+
+  if (!createRes.ok) {
+    await throwSheetsResponseError(createRes);
+  }
+
+  await batchUpdateSheetValues(accessToken, spreadsheetId, [
+    {
+      range: formatSheetRange(newTitle, 'A1:D1'),
+      values: [['Checklist', 'Nama Lengkap', 'Jumlah Kursi', 'Nama Rombongan']],
+    },
+  ]);
+
+  return newTitle;
+}
+
+export async function syncCheckInRecordsToSessionTabs(
+  accessToken: string,
+  recordsToSync: RegistrationRecord[],
+  spreadsheetId: string = GOOGLE_SHEET_CONFIG.spreadsheetId
+): Promise<CheckInSheetSyncResult> {
+  const pagiRecords = recordsToSync.filter((r) => r.serviceId === 'pagi');
+  const soreRecords = recordsToSync.filter((r) => r.serviceId === 'sore');
+
+  const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
+  const result: CheckInSheetSyncResult = {
+    pagiTabTitle: resolveCheckInTabTitle(meta.sheetTitles, 'pagi'),
+    soreTabTitle: resolveCheckInTabTitle(meta.sheetTitles, 'sore'),
+    pagiUpdated: 0,
+    pagiInserted: 0,
+    soreUpdated: 0,
+    soreInserted: 0,
+    alreadySyncedCount: 0,
+  };
+
+  const sessionsToProcess: { serviceId: ServiceId; list: RegistrationRecord[] }[] = [];
+  if (pagiRecords.length > 0) sessionsToProcess.push({ serviceId: 'pagi', list: pagiRecords });
+  if (soreRecords.length > 0) sessionsToProcess.push({ serviceId: 'sore', list: soreRecords });
+
+  for (const { serviceId, list } of sessionsToProcess) {
+    const tabTitle = await ensureSessionCheckInTabExists(
+      accessToken,
+      spreadsheetId,
+      meta.sheetTitles,
+      serviceId
+    );
+    if (serviceId === 'pagi') result.pagiTabTitle = tabTitle;
+    else result.soreTabTitle = tabTitle;
+
+    let [displayRows, formulaRows] = await Promise.all([
+      readSheetTabValues(accessToken, spreadsheetId, tabTitle, 'A1:D5000', 'FORMATTED_VALUE'),
+      readSheetTabValues(accessToken, spreadsheetId, tabTitle, 'A2:D2', 'FORMULA'),
+    ]);
+
+    let plan = planCheckInTabUpdates({
+      tabTitle,
+      records: list,
+      displayRows,
+      formulaRow2: formulaRows[0] ?? [],
+    });
+
+    if (plan.needsFormResponseAppend.length > 0) {
+      await appendMissingRegistrationsToGoogleSheet(
+        accessToken,
+        plan.needsFormResponseAppend,
+        spreadsheetId
+      );
+      [displayRows, formulaRows] = await Promise.all([
+        readSheetTabValues(accessToken, spreadsheetId, tabTitle, 'A1:D5000', 'FORMATTED_VALUE'),
+        readSheetTabValues(accessToken, spreadsheetId, tabTitle, 'A2:D2', 'FORMULA'),
+      ]);
+      plan = planCheckInTabUpdates({
+        tabTitle,
+        records: list,
+        displayRows,
+        formulaRow2: formulaRows[0] ?? [],
+      });
+    }
+
+    if (plan.updates.length > 0) {
+      await batchUpdateSheetValues(accessToken, spreadsheetId, plan.updates);
+    }
+
+    if (serviceId === 'pagi') {
+      result.pagiUpdated += plan.updatedExistingCount;
+      result.pagiInserted += plan.insertedNewCount;
+    } else {
+      result.soreUpdated += plan.updatedExistingCount;
+      result.soreInserted += plan.insertedNewCount;
+    }
+    result.alreadySyncedCount += plan.alreadySyncedCount;
+  }
+
+  return result;
 }
 
 async function requestSheetServerApi<T>(path: string, method: 'GET' | 'POST'): Promise<T> {

@@ -8,7 +8,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import { SERVICES } from '../constants/eventConfig';
+import { CHURCH_WORKSPACE_EMAILS, SERVICES } from '../constants/eventConfig';
 import { GmailAuthError, sendQrTicketEmail } from '../services/gmailService';
 import { hasRealEmail, RegistrationRecord } from '../utils/registrationValidation';
 
@@ -76,7 +76,9 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
   const runSendBatch = async (queue: RegistrationRecord[]) => {
     let tokenToUse = activeToken;
     if (!tokenToUse) {
-      setAuthNotice('Silakan masuk dengan Google (maranathajki@gmail.com) terlebih dahulu.');
+      setAuthNotice(
+        `Silakan masuk dengan Google (${CHURCH_WORKSPACE_EMAILS.join(' atau ')}) terlebih dahulu.`
+      );
       return;
     }
 
@@ -141,9 +143,13 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
   };
 
   const isSingle = eligibleTargets.length === 1;
-  const preferredChurchEmail = 'maranathajki@gmail.com';
-  const showNonChurchSenderHint =
-    Boolean(senderEmail) && senderEmail?.toLowerCase() !== preferredChurchEmail;
+  const churchEmailsLabel = CHURCH_WORKSPACE_EMAILS.join(' / ');
+  const isChurchWorkspaceEmail =
+    Boolean(senderEmail) &&
+    CHURCH_WORKSPACE_EMAILS.some(
+      (allowed) => allowed.toLowerCase() === senderEmail?.trim().toLowerCase()
+    );
+  const showNonChurchSenderHint = Boolean(senderEmail) && !isChurchWorkspaceEmail;
 
   return (
     <div
@@ -193,7 +199,7 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
               <p className="text-[#57534E]">
                 {activeToken
                   ? 'Email e-tiket QR akan terkirim langsung dari alamat Gmail ini.'
-                  : `Masuk dengan ${preferredChurchEmail} agar email terkirim dari akun gereja.`}
+                  : `Masuk dengan ${churchEmailsLabel} agar email terkirim dari akun gereja.`}
               </p>
             </div>
 
@@ -213,9 +219,8 @@ export const EmailQrModal: React.FC<EmailQrModalProps> = ({
 
           {showNonChurchSenderHint && (
             <div className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-3 leading-relaxed">
-              Saat ini Anda masuk menggunakan <strong>{senderEmail}</strong>. Jika ingin pengirimnya dari{' '}
-              <strong>{preferredChurchEmail}</strong>, klik <strong>Ganti Akun Google</strong> di atas lalu pilih{' '}
-              {preferredChurchEmail}.
+              Saat ini Anda masuk menggunakan <strong>{senderEmail}</strong>. Jika ingin pengirimnya dari akun gereja (
+              <strong>{churchEmailsLabel}</strong>), klik <strong>Ganti Akun Google</strong> di atas lalu pilih salah satu akun gereja.
             </div>
           )}
 

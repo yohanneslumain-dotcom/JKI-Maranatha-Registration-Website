@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { EditRegistrationModal } from './EditRegistrationModal';
 import { EmailQrModal } from './EmailQrModal';
-import { QrCheckInModal } from './QrCheckInModal';
+import { QrCheckInModal, QrSheetSyncFeedback } from './QrCheckInModal';
 import { TicketQrModal } from './TicketQrModal';
 import { WhatsAppQrModal } from './WhatsAppQrModal';
 import { workspaceOAuthConfig } from '../constants/workspaceOAuthConfig';
@@ -37,7 +37,8 @@ import {
   signOutAdmin,
 } from '../firebase';
 import {
-  ADMIN_BOOTSTRAP_EMAIL,
+  ADMIN_BOOTSTRAP_EMAILS,
+  CHURCH_WORKSPACE_EMAILS,
   COMMITTEE_PORTAL_EMAIL,
   GOOGLE_SHEET_CONFIG,
   SERVICE_LIST,
@@ -62,9 +63,11 @@ import {
   SheetsAuthError,
   SheetServerUnavailableError,
   SheetSyncPreview,
+  syncCheckInRecordsToSessionTabs,
   triggerServerSheetSyncNow,
 } from '../services/googleSheetsService';
 import { findRecordsMissingFromSheet } from '../utils/googleSheetAppend';
+import { defaultCheckInTabTitle, resolveCheckInTabTitle } from '../utils/googleSheetCheckIn';
 import {
   buildRegistrationCsv,
   calculateQuotaSummary,
@@ -219,10 +222,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [missingForSheet, setMissingForSheet] = useState<RegistrationRecord[] | null>(null);
   const [loadingSheet, setLoadingSheet] = useState(false);
   const [syncingSheet, setSyncingSheet] = useState(false);
+  const [syncingCheckInSheet, setSyncingCheckInSheet] = useState(false);
   const [pullingSheet, setPullingSheet] = useState(false);
   const [serverSheetSync, setServerSheetSync] = useState<ServerSheetSyncStatus | null>(null);
   const [serverSyncSupported, setServerSyncSupported] = useState(true);
   const [showSyncConfirm, setShowSyncConfirm] = useState(false);
+  const [showCheckInSyncConfirm, setShowCheckInSyncConfirm] = useState(false);
   const [sheetStatusMsg, setSheetStatusMsg] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -641,10 +646,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     let pagiSeats = 0;
     let soreSeats = 0;
     let checkedInSeats = 0;
+    let checkedInPagiCount = 0;
+    let checkedInSoreCount = 0;
     for (const r of records) {
       if (r.serviceId === 'pagi') pagiSeats += r.seatCount;
       else soreSeats += r.seatCount;
-      if (r.checkedIn) checkedInSeats += r.seatCount;
+      if (r.checkedIn) {
+        checkedInSeats += r.seatCount;
+        if (r.serviceId === 'pagi') checkedInPagiCount += 1;
+        else checkedInSoreCount += 1;
+      }
     }
     return {
       totalRegistrations: records.length,
@@ -652,8 +663,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       pagiSeats,
       soreSeats,
       checkedInSeats,
+      checkedInPagiCount,
+      checkedInSoreCount,
     };
   }, [records]);
+
+  const checkedInRecords = useMemo(
+    () => records.filter((r) => r.checkedIn),
+    [records]
+  );
+
+  const pagiCheckInTabName = useMemo(() => {
+    const titles = sheetPreview?.meta.sheetTitles ?? [];
+    return resolveCheckInTabTitle(titles, 'pagi') || defaultCheckInTabTitle('pagi');
+  }, [sheetPreview]);
+
+  const soreCheckInTabName = useMemo(() => {
+    const titles = sheetPreview?.meta.sheetTitles ?? [];
+    return resolveCheckInTabTitle(titles, 'sore') || defaultCheckInTabTitle('sore');
+  }, [sheetPreview]);
 
   const handleExportCsv = () => {
     const csv = buildRegistrationCsv(filteredRecords);
@@ -666,10 +694,107 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     URL.revokeObjectURL(url);
   };
 
+  const syncSingleCheckInToSheet = async (
+    updatedRecord: RegistrationRecord
+  ): Promise<QrSheetSyncFeedback> => {
+    if (!sheetsToken) {
+      return { status: 'no_token' };
+    }
+    try {
+      const res = await syncCheckInRecordsToSessionTabs(sheetsToken, [updatedRecord]);
+      const targetTab =
+        updatedRecord.serviceId === 'pagi'
+          ? res.pagiTabTitle || defaultCheckInTabTitle('pagi')
+          : res.soreTabTitle || defaultCheckInTabTitle('sore');
+      setSheetStatusMsg({
+        type: 'success',
+        text: updatedRecord.checkedIn
+          ? `Check-in "${updatedRecord.fullName}" berhasil dicatat ke tab "${targetTab}".`
+          : `Status check-in "${updatedRecord.fullName}" diperbarui pada tab "${targetTab}".`,
+      });
+      return { status: 'synced', tabTitle: targetTab };
+    } catch (err) {
+      if (err instanceof SheetsAuthError) {
+        clearCachedAccessToken();
+        setSheetsToken(null);
+        const msg =
+          'Sesi Google Sheets berakhir. Silakan masuk ulang dengan Google untuk memperbarui tab Check-In Pagi / Sore.';
+        setSheetStatusMsg({ type: 'error', text: msg });
+        return { status: 'error', message: msg };
+      }
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan check-in ke tab Google Sheet.';
+      setSheetStatusMsg({
+        type: 'error',
+        text: msg,
+        consoleUrl: err instanceof SheetsApiDisabledError ? err.activationUrl : undefined,
+        consoleLabel:
+          err instanceof SheetsApiDisabledError
+            ? 'Aktifkan Google Sheets API di Google Cloud Console'
+            : undefined,
+      });
+      return { status: 'error', message: msg };
+    }
+  };
+
+  const handleConfirmSyncCheckInToSheets = async () => {
+    if (!sheetsToken) return;
+    setSyncingCheckInSheet(true);
+    setSheetStatusMsg(null);
+    try {
+      const res = await syncCheckInRecordsToSessionTabs(sheetsToken, checkedInRecords);
+      setShowCheckInSyncConfirm(false);
+      const pagiTotal = res.pagiUpdated + res.pagiInserted;
+      const soreTotal = res.soreUpdated + res.soreInserted;
+      const pagiLabel = res.pagiTabTitle || defaultCheckInTabTitle('pagi');
+      const soreLabel = res.soreTabTitle || defaultCheckInTabTitle('sore');
+
+      if (pagiTotal + soreTotal === 0) {
+        setSheetStatusMsg({
+          type: 'success',
+          text: `Semua peserta yang sudah check-in (${checkedInRecords.length} pendaftar) sudah tercatat di tab "${pagiLabel}" dan "${soreLabel}".`,
+        });
+      } else {
+        setSheetStatusMsg({
+          type: 'success',
+          text: `Berhasil menyinkronkan check-in ke Sheet: ${pagiTotal} pendaftar ke "${pagiLabel}" dan ${soreTotal} pendaftar ke "${soreLabel}".`,
+        });
+      }
+    } catch (err) {
+      setShowCheckInSyncConfirm(false);
+      if (err instanceof SheetsAuthError) {
+        clearCachedAccessToken();
+        setSheetsToken(null);
+        setSheetStatusMsg({
+          type: 'error',
+          text: 'Izin akses Google Sheets habis atau tidak mencukupi. Silakan klik "Sign in with Google" kembali.',
+        });
+      } else {
+        setSheetStatusMsg({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Gagal menyinkronkan check-in ke Google Sheet.',
+          consoleUrl: err instanceof SheetsApiDisabledError ? err.activationUrl : undefined,
+          consoleLabel:
+            err instanceof SheetsApiDisabledError
+              ? 'Aktifkan Google Sheets API di Google Cloud Console'
+              : undefined,
+        });
+      }
+    } finally {
+      setSyncingCheckInSheet(false);
+    }
+  };
+
   const handleToggleCheckIn = async (rec: RegistrationRecord) => {
+    const nextCheckedIn = !rec.checkedIn;
     setBusyId(rec.emailHash);
     try {
-      await toggleRegistrationCheckIn(rec.emailHash, !rec.checkedIn);
+      await toggleRegistrationCheckIn(rec.emailHash, nextCheckedIn);
+      if (sheetsToken) {
+        await syncSingleCheckInToSheet({ ...rec, checkedIn: nextCheckedIn });
+      }
     } finally {
       setBusyId(null);
     }
@@ -818,7 +943,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             Akses Terbatas Panitia
           </h1>
           <p className="text-sm text-[#57534E] leading-relaxed mb-6">
-            Sesi aktif saat ini ({user.email || 'tidak diketahui'}) tidak memiliki izin akses panitia ({COMMITTEE_PORTAL_EMAIL} atau {ADMIN_BOOTSTRAP_EMAIL}). Silakan keluar dan masuk kembali dengan password panitia.
+            Sesi aktif saat ini ({user.email || 'tidak diketahui'}) tidak memiliki izin akses panitia ({COMMITTEE_PORTAL_EMAIL} atau {ADMIN_BOOTSTRAP_EMAILS.join(' / ')}). Silakan keluar dan masuk kembali dengan password panitia.
           </p>
           <button
             type="button"
@@ -899,7 +1024,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
               </h2>
             </div>
             <p className="text-sm text-[#57534E] leading-relaxed max-w-3xl">
-              Tarik semua data dari Google Sheet atau tambahkan pendaftar baru dari link web tanpa mengganti isi Sheet, kirim E-Tiket QR via Gmail (<strong className="text-[#1C1917]">maranathajki@gmail.com</strong>), atau lewat <strong className="text-[#1C1917]">Bot WhatsApp</strong> gratis.
+              Tarik semua data dari Google Sheet atau tambahkan pendaftar baru dari link web tanpa mengganti isi Sheet, kirim E-Tiket QR via Gmail (<strong className="text-[#1C1917]">{CHURCH_WORKSPACE_EMAILS.join(' / ')}</strong>), atau lewat <strong className="text-[#1C1917]">Bot WhatsApp</strong> gratis.
             </p>
             {workspaceEmail && (
               <p className="text-xs text-[#14362A] font-medium">
@@ -940,8 +1065,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             )}
             {sheetPreview && (
               <p className="text-xs text-[#78716C] tabular-nums">
-                Tab aktif: <strong className="text-[#1C1917]">{sheetPreview.meta.firstSheetTitle}</strong> ·{' '}
-                Baris tercatat di Sheet saat ini: <strong className="text-[#1C1917]">{sheetPreview.existingRowCount}</strong> pendaftar
+                Tab aktif: <strong className="text-[#1C1917]">{sheetPreview.meta.firstSheetTitle}</strong> ({sheetPreview.existingRowCount} pendaftar) ·{' '}
+                Check-In: <strong className="text-[#1C1917]">{pagiCheckInTabName}</strong> ({stats.checkedInPagiCount} hadir) &amp;{' '}
+                <strong className="text-[#1C1917]">{soreCheckInTabName}</strong> ({stats.checkedInSoreCount} hadir)
               </p>
             )}
           </div>
@@ -998,7 +1124,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
               <>
                 <button
                   type="button"
-                  disabled={loadingSheet || syncingSheet}
+                  disabled={loadingSheet || syncingSheet || syncingCheckInSheet}
                   onClick={handleRefreshSheetPreview}
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#1C1917] bg-white border border-[#D6CEBE] rounded-lg hover:border-[#14362A] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
@@ -1023,6 +1149,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                         ? 'Sheet Sudah Terbaru (0)'
                         : `Tambahkan ke Sheet (+${missingForSheet.length})`}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="sync-checkin-sheet-btn"
+                  disabled={syncingCheckInSheet || loadingRecords || checkedInRecords.length === 0}
+                  onClick={() => setShowCheckInSyncConfirm(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#14362A] bg-[#FAF8F4] border border-[#785927] rounded-lg hover:bg-[#ECE7DE] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-[#785927]" aria-hidden="true" />
+                  <span>Bagikan Check-In ({checkedInRecords.length})</span>
                 </button>
                 <button
                   type="button"
@@ -1407,6 +1543,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         </div>
       )}
 
+      {/* Google Sheets Check-In Per Session Confirmation Modal */}
+      {showCheckInSyncConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sync-checkin-modal-title"
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-[#E6DFD3] rounded-xl max-w-md w-full p-6">
+            <h2
+              id="sync-checkin-modal-title"
+              className="font-serif text-xl font-semibold text-[#14362A] mb-2"
+            >
+              Bagikan Data Check-In ke Sheet?
+            </h2>
+            <p className="text-sm text-[#57534E] leading-relaxed mb-4">
+              Semua peserta yang sudah check-in akan dimasukkan atau dicentang sesuai sesinya ke Google Sheet{' '}
+              <strong className="text-[#1C1917]">{GOOGLE_SHEET_CONFIG.spreadsheetTitle}</strong>:
+            </p>
+            <ul className="text-xs bg-[#FAF8F4] border border-[#ECE7DE] rounded-lg p-3.5 mb-5 space-y-1.5 text-[#1C1917]">
+              <li>
+                • Ibadah Pagi: <strong>{stats.checkedInPagiCount} pendaftar</strong> masuk ke tab{' '}
+                <strong>{pagiCheckInTabName}</strong>
+              </li>
+              <li>
+                • Ibadah Sore: <strong>{stats.checkedInSoreCount} pendaftar</strong> masuk ke tab{' '}
+                <strong>{soreCheckInTabName}</strong>
+              </li>
+            </ul>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={syncingCheckInSheet}
+                onClick={() => setShowCheckInSyncConfirm(false)}
+                className="px-4 py-2 text-sm font-medium text-[#57534E] bg-white border border-[#D6CEBE] rounded-lg hover:text-[#1C1917] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={syncingCheckInSheet}
+                onClick={() => void handleConfirmSyncCheckInToSheets()}
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] cursor-pointer disabled:opacity-60"
+              >
+                {syncingCheckInSheet ? 'Menyinkronkan...' : 'Ya, Bagikan ke Sheet'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Delete Confirmation Modal */}
       {pendingDelete && (
         <div
@@ -1451,6 +1638,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       {showQrScanner && (
         <QrCheckInModal
           records={records}
+          onSyncCheckInRecord={syncSingleCheckInToSheet}
           onClose={() => setShowQrScanner(false)}
         />
       )}

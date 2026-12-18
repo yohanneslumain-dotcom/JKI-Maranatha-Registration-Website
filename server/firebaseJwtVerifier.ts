@@ -8,7 +8,10 @@ const GOOGLE_CERTS_URL =
 
 const COMMITTEE_PORTAL_EMAIL = 'panitia@jkimaranatha.org';
 const COMMITTEE_PORTAL_UID = 'Jt3Alsy3RUMA8gw6FbSnhOWrpL82';
-const ADMIN_BOOTSTRAP_EMAIL = 'yohanneslumain@gmail.com';
+const ADMIN_BOOTSTRAP_EMAILS = new Set([
+  'yohanneslumain@gmail.com',
+  'multimedia.jkimaranatha@gmail.com',
+]);
 
 interface CachedCerts {
   certs: Record<string, string>;
@@ -141,7 +144,7 @@ export async function verifyFirebaseAdminToken(idToken: string): Promise<Verifie
 
   const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
   const isCommitteePortal = email === COMMITTEE_PORTAL_EMAIL && payload.sub === COMMITTEE_PORTAL_UID;
-  const isBootstrapAdmin = email === ADMIN_BOOTSTRAP_EMAIL && payload.email_verified === true;
+  const isBootstrapAdmin = ADMIN_BOOTSTRAP_EMAILS.has(email) && payload.email_verified === true;
 
   if (!isCommitteePortal && !isBootstrapAdmin) {
     throw new AuthVerificationError(

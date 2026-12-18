@@ -118,7 +118,15 @@ export const CONTACT_PERSONS: ContactPerson[] = [
 ];
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'yohanneslumain@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAILS = [
+  'yohanneslumain@gmail.com',
+  'multimedia.jkimaranatha@gmail.com',
+] as const;
 export const COMMITTEE_PORTAL_EMAIL = 'panitia@jkimaranatha.org';
+export const CHURCH_WORKSPACE_EMAILS = [
+  'maranathajki@gmail.com',
+  'multimedia.jkimaranatha@gmail.com',
+] as const;
 
 export const GOOGLE_SHEET_CONFIG = {
   spreadsheetId: '17cnYWxzS4RXnFaF8ucWM6Ouer6lBFb27H44reBMgmAA',

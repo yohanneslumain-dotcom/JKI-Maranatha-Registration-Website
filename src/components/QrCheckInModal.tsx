@@ -20,8 +20,15 @@ import {
   RegistrationRecord,
 } from '../utils/registrationValidation';
 
+export interface QrSheetSyncFeedback {
+  status: 'synced' | 'no_token' | 'error';
+  tabTitle?: string;
+  message?: string;
+}
+
 interface QrCheckInModalProps {
   records: RegistrationRecord[];
+  onSyncCheckInRecord?: (record: RegistrationRecord) => Promise<QrSheetSyncFeedback>;
   onClose: () => void;
 }
 
@@ -30,6 +37,7 @@ type ScanResult =
       status: 'checked_in_now';
       record: RegistrationRecord;
       scannedCode: string;
+      sheetSync?: QrSheetSyncFeedback;
     }
   | {
       status: 'already_checked_in';
@@ -46,7 +54,11 @@ type ScanResult =
       message: string;
     };
 
-export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({ records, onClose }) => {
+export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({
+  records,
+  onSyncCheckInRecord,
+  onClose,
+}) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -54,6 +66,7 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({ records, onClose
   const processingRef = useRef(false);
   const lastHandledRef = useRef<{ code: string; at: number } | null>(null);
   const recordsRef = useRef<RegistrationRecord[]>(records);
+  const onSyncCheckInRecordRef = useRef(onSyncCheckInRecord);
 
   const [cameraState, setCameraState] = useState<'starting' | 'active' | 'unavailable'>('starting');
   const [cameraError, setCameraError] = useState<string>('');
@@ -65,6 +78,10 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({ records, onClose
   useEffect(() => {
     recordsRef.current = records;
   }, [records]);
+
+  useEffect(() => {
+    onSyncCheckInRecordRef.current = onSyncCheckInRecord;
+  }, [onSyncCheckInRecord]);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -128,10 +145,15 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({ records, onClose
       }
 
       await toggleRegistrationCheckIn(match.emailHash, true);
+      const updatedRecord: RegistrationRecord = { ...match, checkedIn: true };
+      const sheetSync = onSyncCheckInRecordRef.current
+        ? await onSyncCheckInRecordRef.current(updatedRecord)
+        : undefined;
       setScanResult({
         status: 'checked_in_now',
-        record: { ...match, checkedIn: true },
+        record: updatedRecord,
         scannedCode: parsedCode,
+        sheetSync,
       });
       if (isManual) {
         setManualCode('');
@@ -402,6 +424,23 @@ export const QrCheckInModal: React.FC<QrCheckInModalProps> = ({ records, onClose
                     <p className="text-[#44403C] flex items-start gap-1.5 pt-1 border-t border-[#ECE7DE]">
                       <Users className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#78716C]" aria-hidden="true" />
                       <span>Pendamping: {scanResult.record.companions.join(', ')}</span>
+                    </p>
+                  )}
+                  {scanResult.status === 'checked_in_now' && scanResult.sheetSync && (
+                    <p
+                      className={`pt-1 border-t border-[#ECE7DE] text-[11px] font-medium ${
+                        scanResult.sheetSync.status === 'synced'
+                          ? 'text-[#15803D]'
+                          : scanResult.sheetSync.status === 'error'
+                            ? 'text-[#991B1B]'
+                            : 'text-[#78716C]'
+                      }`}
+                    >
+                      {scanResult.sheetSync.status === 'synced'
+                        ? `Tercatat juga ke Google Sheet tab "${scanResult.sheetSync.tabTitle || (scanResult.record.serviceId === 'pagi' ? 'Check-In Pagi' : 'Check-In Sore')}".`
+                        : scanResult.sheetSync.status === 'error'
+                          ? `Catatan Sheet: ${scanResult.sheetSync.message || 'Gagal menyinkronkan ke Sheet.'}`
+                          : 'Sheet belum terhubung — dapat disinkronkan dari Portal Panitia.'}
                     </p>
                   )}
                 </div>
