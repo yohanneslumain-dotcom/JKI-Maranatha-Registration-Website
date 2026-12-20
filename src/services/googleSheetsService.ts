@@ -569,7 +569,13 @@ export async function deleteRecordsFromGoogleSheet(
   };
 }
 
-async function requestSheetServerApi<T>(path: string, method: 'GET' | 'POST'): Promise<T> {
+const sessionDeletedHashes = new Set<string>();
+
+async function requestSheetServerApi<T>(
+  path: string,
+  method: 'GET' | 'POST',
+  bodyPayload?: unknown
+): Promise<T> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Silakan masuk ke Portal Panitia terlebih dahulu.');
@@ -584,6 +590,7 @@ async function requestSheetServerApi<T>(path: string, method: 'GET' | 'POST'): P
         Authorization: `Bearer ${idToken}`,
         'Content-Type': 'application/json',
       },
+      body: bodyPayload !== undefined ? JSON.stringify(bodyPayload) : undefined,
     });
   } catch {
     throw new SheetServerUnavailableError();
@@ -610,6 +617,22 @@ export function triggerServerSheetSyncNow(): Promise<ServerSheetSyncStatus> {
   return requestSheetServerApi<ServerSheetSyncStatus>('/api/sheets/sync-now', 'POST');
 }
 
+export async function markDeletedRecordsOnServer(emailHashes: string[]): Promise<void> {
+  for (const h of emailHashes) {
+    const clean = h.trim().toLowerCase();
+    if (clean) sessionDeletedHashes.add(clean);
+  }
+  try {
+    await requestSheetServerApi<{ ok: boolean; totalSuppressed: number }>(
+      '/api/sheets/mark-deleted',
+      'POST',
+      { emailHashes }
+    );
+  } catch {
+    // Best effort on static hosts
+  }
+}
+
 export async function fetchServerRawSheetRows(): Promise<string[][]> {
   const data = await requestSheetServerApi<{ rows: string[][] }>('/api/sheets/raw-rows', 'GET');
   return Array.isArray(data.rows) ? data.rows : [];
@@ -634,7 +657,11 @@ export async function importNewRowsFromSheetValues(
     const emailHash = await hashEmailSha256(item.email);
     const pairKey = `${normalizeEmail(item.email)}|${item.fullName.trim().toLowerCase()}`;
 
-    if (existingHashes.has(emailHash) || existingEmailNamePairs.has(pairKey)) {
+    if (
+      existingHashes.has(emailHash) ||
+      existingEmailNamePairs.has(pairKey) ||
+      sessionDeletedHashes.has(emailHash.toLowerCase())
+    ) {
       skippedCount += 1;
       continue;
     }

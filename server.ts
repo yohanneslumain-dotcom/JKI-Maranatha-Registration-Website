@@ -196,6 +196,23 @@ async function bootstrapServer() {
     }
   });
 
+  sheetsRouter.post('/mark-deleted', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as { emailHashes?: unknown };
+      const rawHashes = Array.isArray(body?.emailHashes) ? body.emailHashes.slice(0, 200) : [];
+      const emailHashes = rawHashes.filter((h): h is string => typeof h === 'string');
+      const totalSuppressed = await googleSheetSyncWorker.suppressDeletedHashes(emailHashes);
+      res.json({ ok: true, totalSuppressed });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mencatat penghapusan pada sinkronisasi server.',
+      });
+    }
+  });
+
   app.use('/api/sheets', sheetsRouter);
 
   const registrationNamesRouter = express.Router();

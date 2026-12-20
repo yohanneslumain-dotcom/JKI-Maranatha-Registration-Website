@@ -161,6 +161,21 @@ class NameRegistryStore {
     return Object.keys(next).length;
   }
 
+  public async removeRecordsByHashes(emailHashes: string[]): Promise<void> {
+    await this.ensureLoaded();
+    let changed = false;
+    for (const rawHash of emailHashes) {
+      const hash = String(rawHash ?? '').trim().toLowerCase();
+      if (hash && hash in this.firestoreRecords) {
+        delete this.firestoreRecords[hash];
+        changed = true;
+      }
+    }
+    if (changed) {
+      await this.persist();
+    }
+  }
+
   public async verifyAndCommitRegistration(payload: {
     emailHash: string;
     fullName: string;

@@ -59,6 +59,7 @@ import {
   fetchServerRawSheetRows,
   getServerSheetSyncStatus,
   importNewRowsFromSheetValues,
+  markDeletedRecordsOnServer,
   readSheetPreview,
   ServerSheetSyncStatus,
   SheetsApiDisabledError,
@@ -855,7 +856,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
       }
 
       await deleteRegistrationAndReleaseSeats(target);
-      void triggerServerSheetSyncNow().catch(() => null);
+      await markDeletedRecordsOnServer([target.emailHash]);
       setPendingDelete(null);
       setDeleteErrorMsg(null);
       setEditSuccessMsg(

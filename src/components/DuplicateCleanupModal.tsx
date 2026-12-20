@@ -13,9 +13,9 @@ import {
 import { GOOGLE_SHEET_CONFIG, SERVICES } from '../constants/eventConfig';
 import {
   deleteRecordsFromGoogleSheet,
+  markDeletedRecordsOnServer,
   SheetsApiDisabledError,
   SheetsAuthError,
-  triggerServerSheetSyncNow,
 } from '../services/googleSheetsService';
 import { deleteRegistrationAndReleaseSeats } from '../services/registrationService';
 import {
@@ -204,10 +204,12 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
     let deletedDbCount = 0;
     let releasedSeats = 0;
     let dbErrorCount = 0;
+    const deletedHashes: string[] = [];
 
     for (const rec of selectedRecords) {
       try {
         await deleteRegistrationAndReleaseSeats(rec);
+        deletedHashes.push(rec.emailHash);
         deletedDbCount += 1;
         releasedSeats += rec.seatCount;
       } catch {
@@ -215,7 +217,9 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
       }
     }
 
-    await triggerServerSheetSyncNow().catch(() => null);
+    if (deletedHashes.length > 0) {
+      await markDeletedRecordsOnServer(deletedHashes);
+    }
     setDeleting(false);
 
     if (deletedDbCount === 0 && dbErrorCount > 0) {

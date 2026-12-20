@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   doc,
@@ -21,6 +23,8 @@ const SPREADSHEET_ID = '17cnYWxzS4RXnFaF8ucWM6Ouer6lBFb27H44reBMgmAA';
 const SHEET_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/export?format=csv`;
 const DEFAULT_CAPACITY = 400;
 const AUTO_SYNC_INTERVAL_MS = 45_000;
+const POST_DELETE_COOLDOWN_MS = 20_000;
+const TOMBSTONE_FILE = path.resolve(process.cwd(), '.data', 'deleted-sheet-hashes.json');
 const TICKET_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const FIRESTORE_CONFIG = {
@@ -69,6 +73,64 @@ class GoogleSheetSyncWorker {
   private lastError: string | null = null;
   private syncPromise: Promise<SheetSyncWorkerSnapshot> | null = null;
   private intervalHandle: NodeJS.Timeout | null = null;
+  private suppressedHashes = new Set<string>();
+  private tombstonesLoaded = false;
+  private syncPausedUntilMs = 0;
+
+  private async ensureTombstonesLoaded(): Promise<void> {
+    if (this.tombstonesLoaded) return;
+    try {
+      const raw = await fs.readFile(TOMBSTONE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string' && /^[a-f0-9]{64}$/i.test(item)) {
+            this.suppressedHashes.add(item.toLowerCase());
+          }
+        }
+      }
+    } catch {
+      // File does not exist yet
+    } finally {
+      this.tombstonesLoaded = true;
+    }
+  }
+
+  private async persistTombstones(): Promise<void> {
+    try {
+      await fs.mkdir(path.dirname(TOMBSTONE_FILE), { recursive: true });
+      await fs.writeFile(
+        TOMBSTONE_FILE,
+        JSON.stringify(Array.from(this.suppressedHashes)),
+        'utf8'
+      );
+    } catch {
+      // Best effort persistence
+    }
+  }
+
+  public async suppressDeletedHashes(emailHashes: string[]): Promise<number> {
+    await this.ensureTombstonesLoaded();
+    let added = 0;
+    const validHashes: string[] = [];
+    for (const raw of emailHashes) {
+      const hash = String(raw ?? '').trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+      validHashes.push(hash);
+      if (!this.suppressedHashes.has(hash)) {
+        this.suppressedHashes.add(hash);
+        added += 1;
+      }
+    }
+    this.syncPausedUntilMs = Math.max(this.syncPausedUntilMs, Date.now() + POST_DELETE_COOLDOWN_MS);
+    if (added > 0) {
+      await this.persistTombstones();
+    }
+    if (validHashes.length > 0) {
+      await nameRegistryStore.removeRecordsByHashes(validHashes);
+    }
+    return this.suppressedHashes.size;
+  }
 
   public getStatus(): SheetSyncWorkerSnapshot {
     return {
@@ -94,6 +156,7 @@ class GoogleSheetSyncWorker {
     }, 2500);
 
     this.intervalHandle = setInterval(() => {
+      if (Date.now() < this.syncPausedUntilMs) return;
       void this.syncNow().catch(() => {
         // Error already recorded in worker status snapshot
       });
@@ -101,9 +164,13 @@ class GoogleSheetSyncWorker {
   }
 
   public async fetchRawSheetRows(): Promise<string[][]> {
-    const res = await fetch(SHEET_CSV_URL, {
+    const cacheBustedUrl = `${SHEET_CSV_URL}&_t=${Date.now()}`;
+    const res = await fetch(cacheBustedUrl, {
+      cache: 'no-store',
       headers: {
         Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
       },
       redirect: 'follow',
     });
@@ -219,27 +286,36 @@ class GoogleSheetSyncWorker {
     this.lastError = null;
 
     try {
+      await this.ensureTombstonesLoaded();
       const rawRows = await this.fetchRawSheetRows();
       const parsedRows = await parseAllSheetRows(rawRows);
       const sheetColumns = rawRows.length > 0 ? detectSheetColumns(rawRows[0]) : null;
       this.totalSheetRows = parsedRows.length;
-      await nameRegistryStore.updateFromSheet(
-        parsedRows.map((row) => {
+
+      const parsedWithHashes: { rec: ParsedSheetRegistration; emailHash: string }[] = [];
+      for (const rec of parsedRows) {
+        const emailHash = await sha256Hex(rec.email);
+        parsedWithHashes.push({ rec, emailHash });
+      }
+
+      const activeSheetEntries = parsedWithHashes
+        .filter(({ emailHash }) => !this.suppressedHashes.has(emailHash))
+        .map(({ rec }) => {
           const rawCompanionCell =
-            sheetColumns && rawRows[row.rowNumber - 1]
-              ? String(rawRows[row.rowNumber - 1][sheetColumns.companionsIdx] ?? '').trim()
+            sheetColumns && rawRows[rec.rowNumber - 1]
+              ? String(rawRows[rec.rowNumber - 1][sheetColumns.companionsIdx] ?? '').trim()
               : '';
           const companionsForIndex = rawCompanionCell
-            ? [...row.companions, rawCompanionCell]
-            : row.companions;
+            ? [...rec.companions, rawCompanionCell]
+            : rec.companions;
           return {
-            emailHash: `sheet-${row.rowNumber}`,
-            fullName: row.fullName,
+            emailHash: `sheet-${rec.rowNumber}`,
+            fullName: rec.fullName,
             companions: companionsForIndex,
-            phone: row.phone,
+            phone: rec.phone,
           };
-        })
-      );
+        });
+      await nameRegistryStore.updateFromSheet(activeSheetEntries);
 
       const db = getWorkerFirestore();
       const seenHashes = new Set<string>();
@@ -247,13 +323,18 @@ class GoogleSheetSyncWorker {
       let skipped = 0;
       let failed = 0;
 
-      for (const rec of parsedRows) {
-        const emailHash = await sha256Hex(rec.email);
-        if (seenHashes.has(emailHash)) {
+      for (const { rec, emailHash } of parsedWithHashes) {
+        if (seenHashes.has(emailHash) || this.suppressedHashes.has(emailHash)) {
           skipped += 1;
           continue;
         }
         seenHashes.add(emailHash);
+
+        // If a deletion happened while this sync loop was running, abort resurrecting it
+        if (Date.now() < this.syncPausedUntilMs) {
+          skipped += 1;
+          continue;
+        }
 
         try {
           const result = await this.importSingleRow(db, rec, emailHash);
