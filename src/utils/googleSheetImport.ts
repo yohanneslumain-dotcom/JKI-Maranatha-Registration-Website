@@ -139,6 +139,29 @@ function normalizeNameForCompare(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+export function normalizeSheetContentKey(
+  serviceId: SheetImportServiceId,
+  fullName: string,
+  phone: string
+): string {
+  const nameKey = normalizeNameForCompare(fullName);
+  const rawDigits = String(phone ?? '').replace(/\D/g, '');
+  const phoneDigits = /^0+$/.test(rawDigits)
+    ? ''
+    : rawDigits.startsWith('62') && rawDigits.length >= 10
+      ? `0${rawDigits.slice(2)}`
+      : rawDigits;
+  return `sheetdel|${serviceId}|${nameKey}|${phoneDigits}`;
+}
+
+export async function computeSheetContentSuppressionHash(
+  serviceId: SheetImportServiceId,
+  fullName: string,
+  phone: string
+): Promise<string> {
+  return sha256Hex(normalizeSheetContentKey(serviceId, fullName, phone));
+}
+
 /**
  * Normalizes the raw companions field so it strictly satisfies firestore.rules:
  * companions.length === seatCount - 1, and each entry is 2..120 chars.

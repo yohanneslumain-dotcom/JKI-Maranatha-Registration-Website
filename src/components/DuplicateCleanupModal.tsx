@@ -24,6 +24,7 @@ import {
   getDefaultSelectedDuplicateHashes,
 } from '../utils/duplicateNameCleanup';
 import { isSyntheticSheetEmail } from '../utils/googleSheetAppend';
+import { normalizeSheetContentKey } from '../utils/googleSheetImport';
 import { hasRealEmail, hasRealPhone, RegistrationRecord } from '../utils/registrationValidation';
 
 interface DuplicateCleanupModalProps {
@@ -201,6 +202,13 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
       return;
     }
 
+    const selectedHashSet = new Set(selectedRecords.map((r) => r.emailHash));
+    const survivingContentKeys = new Set(
+      records
+        .filter((r) => !selectedHashSet.has(r.emailHash))
+        .map((r) => normalizeSheetContentKey(r.serviceId, r.fullName, r.phone))
+    );
+
     let deletedDbCount = 0;
     let releasedSeats = 0;
     let dbErrorCount = 0;
@@ -208,8 +216,11 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
 
     for (const rec of selectedRecords) {
       try {
-        await deleteRegistrationAndReleaseSeats(rec);
-        deletedHashes.push(rec.emailHash);
+        const key = normalizeSheetContentKey(rec.serviceId, rec.fullName, rec.phone);
+        const writtenHashes = await deleteRegistrationAndReleaseSeats(rec, {
+          suppressContentKey: !survivingContentKeys.has(key),
+        });
+        deletedHashes.push(...writtenHashes);
         deletedDbCount += 1;
         releasedSeats += rec.seatCount;
       } catch {

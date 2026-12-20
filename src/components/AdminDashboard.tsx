@@ -75,6 +75,7 @@ import {
 } from '../utils/duplicateNameCleanup';
 import { findRecordsMissingFromSheet } from '../utils/googleSheetAppend';
 import { defaultCheckInTabTitle, resolveCheckInTabTitle } from '../utils/googleSheetCheckIn';
+import { normalizeSheetContentKey } from '../utils/googleSheetImport';
 import {
   buildRegistrationCsv,
   calculateQuotaSummary,
@@ -855,8 +856,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
         }
       }
 
-      await deleteRegistrationAndReleaseSeats(target);
-      await markDeletedRecordsOnServer([target.emailHash]);
+      const targetContentKey = normalizeSheetContentKey(
+        target.serviceId,
+        target.fullName,
+        target.phone
+      );
+      const hasRemainingMatch = recordsRef.current.some(
+        (rec) =>
+          rec.emailHash !== target.emailHash &&
+          normalizeSheetContentKey(rec.serviceId, rec.fullName, rec.phone) === targetContentKey
+      );
+      const writtenTombstoneHashes = await deleteRegistrationAndReleaseSeats(target, {
+        suppressContentKey: !hasRemainingMatch,
+      });
+      await markDeletedRecordsOnServer(writtenTombstoneHashes);
       setPendingDelete(null);
       setDeleteErrorMsg(null);
       setEditSuccessMsg(
@@ -1711,7 +1724,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             ) : (
               <div className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-3 space-y-2 leading-relaxed">
                 <p>
-                  <strong>Perhatian:</strong> Google Sheet belum tersambung. Jika data ini berasal dari Google Sheet, data akan <strong>muncul lagi saat di-refresh</strong> kecuali barisnya di Sheet ikut dihapus.
+                  <strong>Catatan:</strong> Data yang dihapus akan <strong>dikunci permanen</strong> di database agar tidak ditarik ulang otomatis. Sambungkan Google Sheet jika ingin barisnya di Sheet ikut terhapus juga.
                 </p>
                 <button
                   type="button"

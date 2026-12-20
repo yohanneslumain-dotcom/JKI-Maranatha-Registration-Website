@@ -158,6 +158,26 @@
         }
       },
       "required": ["role", "email", "createdAt"]
+    },
+    "DeletedSheetLock": {
+      "title": "Deleted Sheet Sync Tombstone",
+      "description": "Non-PII SHA-256 tombstone preventing deleted registrations from being re-imported by Google Sheet auto-sync across servers and restarts.",
+      "type": "object",
+      "properties": {
+        "lockHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of a deleted email or normalized sheet record key, matching the document ID.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the deletion lock was recorded."
+        }
+      },
+      "required": ["lockHash", "deletedAt"]
     }
   },
   "firestore": {
@@ -176,6 +196,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Committee admin RBAC registry."
+    },
+    "/deletedSheetLocks/{lockHash}": {
+      "schema": { "$ref": "#/entities/DeletedSheetLock" },
+      "description": "Non-PII hash-only tombstone locks blocking deleted Google Sheet entries from being re-imported."
     }
   }
 }

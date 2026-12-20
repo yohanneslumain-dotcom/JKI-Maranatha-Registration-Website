@@ -11,6 +11,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import {
+  computeSheetContentSuppressionHash,
   detectSheetColumns,
   parseAllSheetRows,
   parseCsvRows,
@@ -74,6 +75,7 @@ class GoogleSheetSyncWorker {
   private syncPromise: Promise<SheetSyncWorkerSnapshot> | null = null;
   private intervalHandle: NodeJS.Timeout | null = null;
   private suppressedHashes = new Set<string>();
+  private confirmedExistingHashes = new Set<string>();
   private tombstonesLoaded = false;
   private syncPausedUntilMs = 0;
 
@@ -205,22 +207,43 @@ class GoogleSheetSyncWorker {
   private async importSingleRow(
     db: Firestore,
     rec: ParsedSheetRegistration,
-    emailHash: string
-  ): Promise<'imported' | 'skipped' | 'quota_closed'> {
+    emailHash: string,
+    contentHash: string
+  ): Promise<'imported' | 'skipped' | 'quota_closed' | 'deleted_locked'> {
     const regRef = doc(db, 'registrations', emailHash);
     const lockRef = doc(db, 'emailLocks', emailHash);
+    const deletedLockRef = doc(db, 'deletedSheetLocks', emailHash);
+    const contentDeletedLockRef = doc(db, 'deletedSheetLocks', contentHash);
     const quotaRef = doc(db, 'serviceQuotas', rec.serviceId);
 
-    const preLockSnap = await getDoc(lockRef);
+    const [preLockSnap, preDeletedSnap, preContentDeletedSnap] = await Promise.all([
+      getDoc(lockRef),
+      getDoc(deletedLockRef),
+      getDoc(contentDeletedLockRef),
+    ]);
+
+    if (preDeletedSnap.exists() || preContentDeletedSnap.exists()) {
+      return 'deleted_locked';
+    }
     if (preLockSnap.exists()) {
       return 'skipped';
     }
 
     const ticketCode = rec.existingTicketCode || generateTicketCode();
-    let outcome: 'imported' | 'skipped' | 'quota_closed' = 'imported';
+    let outcome: 'imported' | 'skipped' | 'quota_closed' | 'deleted_locked' = 'imported';
 
     await runTransaction(db, async (tx) => {
-      const [lockSnap, quotaSnap] = await Promise.all([tx.get(lockRef), tx.get(quotaRef)]);
+      const [lockSnap, deletedSnap, contentDeletedSnap, quotaSnap] = await Promise.all([
+        tx.get(lockRef),
+        tx.get(deletedLockRef),
+        tx.get(contentDeletedLockRef),
+        tx.get(quotaRef),
+      ]);
+
+      if (deletedSnap.exists() || contentDeletedSnap.exists()) {
+        outcome = 'deleted_locked';
+        return;
+      }
 
       if (lockSnap.exists()) {
         outcome = 'skipped';
@@ -292,14 +315,24 @@ class GoogleSheetSyncWorker {
       const sheetColumns = rawRows.length > 0 ? detectSheetColumns(rawRows[0]) : null;
       this.totalSheetRows = parsedRows.length;
 
-      const parsedWithHashes: { rec: ParsedSheetRegistration; emailHash: string }[] = [];
+      const parsedWithHashes: {
+        rec: ParsedSheetRegistration;
+        emailHash: string;
+        contentHash: string;
+      }[] = [];
       for (const rec of parsedRows) {
-        const emailHash = await sha256Hex(rec.email);
-        parsedWithHashes.push({ rec, emailHash });
+        const [emailHash, contentHash] = await Promise.all([
+          sha256Hex(rec.email),
+          computeSheetContentSuppressionHash(rec.serviceId, rec.fullName, rec.phone),
+        ]);
+        parsedWithHashes.push({ rec, emailHash, contentHash });
       }
 
       const activeSheetEntries = parsedWithHashes
-        .filter(({ emailHash }) => !this.suppressedHashes.has(emailHash))
+        .filter(
+          ({ emailHash, contentHash }) =>
+            !this.suppressedHashes.has(emailHash) && !this.suppressedHashes.has(contentHash)
+        )
         .map(({ rec }) => {
           const rawCompanionCell =
             sheetColumns && rawRows[rec.rowNumber - 1]
@@ -322,9 +355,15 @@ class GoogleSheetSyncWorker {
       let imported = 0;
       let skipped = 0;
       let failed = 0;
+      let newlySuppressedCount = 0;
 
-      for (const { rec, emailHash } of parsedWithHashes) {
-        if (seenHashes.has(emailHash) || this.suppressedHashes.has(emailHash)) {
+      for (const { rec, emailHash, contentHash } of parsedWithHashes) {
+        if (
+          seenHashes.has(emailHash) ||
+          this.suppressedHashes.has(emailHash) ||
+          this.suppressedHashes.has(contentHash) ||
+          this.confirmedExistingHashes.has(emailHash)
+        ) {
           skipped += 1;
           continue;
         }
@@ -337,15 +376,29 @@ class GoogleSheetSyncWorker {
         }
 
         try {
-          const result = await this.importSingleRow(db, rec, emailHash);
+          const result = await this.importSingleRow(db, rec, emailHash, contentHash);
           if (result === 'imported') {
+            this.confirmedExistingHashes.add(emailHash);
             imported += 1;
+          } else if (result === 'deleted_locked') {
+            if (!this.suppressedHashes.has(emailHash)) {
+              this.suppressedHashes.add(emailHash);
+              newlySuppressedCount += 1;
+            }
+            skipped += 1;
           } else {
+            if (result === 'skipped') {
+              this.confirmedExistingHashes.add(emailHash);
+            }
             skipped += 1;
           }
         } catch {
           failed += 1;
         }
+      }
+
+      if (newlySuppressedCount > 0) {
+        await this.persistTombstones();
       }
 
       this.status = 'ok';

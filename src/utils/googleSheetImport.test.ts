@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeSheetContentSuppressionHash,
   normalizeSheetCompanions,
+  normalizeSheetContentKey,
   parseAllSheetRows,
   parseCsvRows,
   parseSheetSeatCount,
@@ -88,4 +90,24 @@ test('parseAllSheetRows keeps both rows when two different people share the same
   assert.match(parsed1[1].email, /^sheetdup\.[a-f0-9]{12}@sheet\.jkimaranatha\.org$/);
   assert.equal(parsed1[1].hasPlaceholderEmail, true);
   assert.equal(parsed1[1].email, parsed2[1].email);
+});
+
+test('normalizeSheetContentKey and computeSheetContentSuppressionHash scope strictly by service and normalize phone', async () => {
+  const keyA = normalizeSheetContentKey('pagi', '  Risa   Elwarin ', '+62 812-2503-4034');
+  const keyB = normalizeSheetContentKey('pagi', 'risa elwarin', '081225034034');
+  const keySore = normalizeSheetContentKey('sore', 'Risa Elwarin', '081225034034');
+  const keyZeroPhone = normalizeSheetContentKey('pagi', 'Endang w', '00000000');
+  const keyEmptyPhone = normalizeSheetContentKey('pagi', 'Endang w', '');
+
+  assert.equal(keyA, keyB);
+  assert.notEqual(keyA, keySore);
+  assert.equal(keyZeroPhone, keyEmptyPhone);
+
+  const hashA = await computeSheetContentSuppressionHash('pagi', 'Risa Elwarin', '+62 812-2503-4034');
+  const hashB = await computeSheetContentSuppressionHash('pagi', 'risa elwarin', '081225034034');
+  const hashSore = await computeSheetContentSuppressionHash('sore', 'Risa Elwarin', '081225034034');
+
+  assert.match(hashA, /^[a-f0-9]{64}$/);
+  assert.equal(hashA, hashB);
+  assert.notEqual(hashA, hashSore);
 });

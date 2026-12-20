@@ -138,6 +138,14 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidDeletedSheetLock(data, lockHash) {
+      return data.keys().hasAll(['lockHash', 'deletedAt']) &&
+        data.keys().hasOnly(['lockHash', 'deletedAt']) &&
+        data.lockHash is string &&
+        data.lockHash == lockHash &&
+        data.deletedAt is timestamp;
+    }
+
     // Collection 1: Private PII registration records
     match /registrations/{emailHash} {
       allow get: if isValidEmailHash(emailHash) && isAdmin();
@@ -150,6 +158,7 @@ service cloud.firestore {
       allow create: if isValidEmailHash(emailHash) &&
         isValidRegistration(incoming(), emailHash) &&
         (isAdmin() || incoming().checkedIn == false) &&
+        (isAdmin() || !incoming().email.matches('^.+@sheet\\.jkimaranatha\\.org$') || !exists(/databases/$(database)/documents/deletedSheetLocks/$(emailHash))) &&
         incoming().createdAt == request.time &&
         existsAfter(/databases/$(database)/documents/emailLocks/$(emailHash)) &&
         existsAfter(/databases/$(database)/documents/serviceQuotas/$(incoming().serviceId)) &&
@@ -239,6 +248,23 @@ service cloud.firestore {
       allow create: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
       allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Collection 5: Non-PII hash-only tombstones blocking deleted Sheet records from resurrecting
+    match /deletedSheetLocks/{lockHash} {
+      allow get: if isValidEmailHash(lockHash);
+      allow list: if false;
+      allow create: if isValidEmailHash(lockHash) &&
+        isAdmin() &&
+        isValidDeletedSheetLock(incoming(), lockHash) &&
+        incoming().deletedAt == request.time;
+      allow update: if isValidEmailHash(lockHash) &&
+        isAdmin() &&
+        isValidDeletedSheetLock(incoming(), lockHash) &&
+        incoming().lockHash == existing().lockHash &&
+        incoming().deletedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt']);
+      allow delete: if isValidEmailHash(lockHash) && isAdmin();
     }
   }
 }

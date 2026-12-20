@@ -23,7 +23,10 @@ import {
   type NameSourceRecord,
   type PhoneConflict,
 } from '../utils/nameRegistry';
-import { extractNameRecordsFromSheetCsv } from '../utils/googleSheetImport';
+import {
+  computeSheetContentSuppressionHash,
+  extractNameRecordsFromSheetCsv,
+} from '../utils/googleSheetImport';
 import {
   buildOptionalPlaceholderEmail,
   computeAdminQuotaAdjustments,
@@ -720,15 +723,46 @@ export async function updateRegistrationAdmin(
   }
 }
 
-export async function deleteRegistrationAndReleaseSeats(record: RegistrationRecord): Promise<void> {
+export interface DeleteRegistrationOptions {
+  suppressContentKey?: boolean;
+}
+
+export async function deleteRegistrationAndReleaseSeats(
+  record: RegistrationRecord,
+  options: DeleteRegistrationOptions = {}
+): Promise<string[]> {
   const regRef = doc(db, 'registrations', record.emailHash);
   const lockRef = doc(db, 'emailLocks', record.emailHash);
+  const deletedLockRef = doc(db, 'deletedSheetLocks', record.emailHash);
   const quotaRef = doc(db, 'serviceQuotas', record.serviceId);
+  const writtenHashes = [record.emailHash];
+  const contentHash = options.suppressContentKey
+    ? await computeSheetContentSuppressionHash(record.serviceId, record.fullName, record.phone)
+    : null;
+  const contentDeletedLockRef =
+    contentHash && contentHash !== record.emailHash
+      ? doc(db, 'deletedSheetLocks', contentHash)
+      : null;
+
+  if (contentDeletedLockRef && contentHash) {
+    writtenHashes.push(contentHash);
+  }
+
   try {
     await runTransaction(db, async (tx) => {
       const quotaSnap = await tx.get(quotaRef);
       tx.delete(regRef);
       tx.delete(lockRef);
+      tx.set(deletedLockRef, {
+        lockHash: record.emailHash,
+        deletedAt: serverTimestamp(),
+      });
+      if (contentDeletedLockRef && contentHash) {
+        tx.set(contentDeletedLockRef, {
+          lockHash: contentHash,
+          deletedAt: serverTimestamp(),
+        });
+      }
 
       if (quotaSnap.exists()) {
         const currentBooked = Number(quotaSnap.data().bookedSeats ?? 0);
@@ -740,6 +774,7 @@ export async function deleteRegistrationAndReleaseSeats(record: RegistrationReco
         });
       }
     });
+    return writtenHashes;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `registrations/${record.emailHash}`);
   }

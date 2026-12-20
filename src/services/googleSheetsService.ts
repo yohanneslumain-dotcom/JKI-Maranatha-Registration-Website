@@ -1,4 +1,5 @@
-import { auth } from '../firebase';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { GOOGLE_SHEET_CONFIG } from '../constants/eventConfig';
 import {
   findMatchingSheetRowNumbersForDeletion,
@@ -15,7 +16,10 @@ import {
   resolveCheckInTabTitle,
 } from '../utils/googleSheetCheckIn';
 import { ServiceId } from '../constants/eventConfig';
-import { parseAllSheetRows } from '../utils/googleSheetImport';
+import {
+  computeSheetContentSuppressionHash,
+  parseAllSheetRows,
+} from '../utils/googleSheetImport';
 import {
   formatSheetRange,
   hashEmailSha256,
@@ -655,15 +659,35 @@ export async function importNewRowsFromSheetValues(
 
   for (const item of parsed) {
     const emailHash = await hashEmailSha256(item.email);
+    const contentHash = await computeSheetContentSuppressionHash(
+      item.serviceId,
+      item.fullName,
+      item.phone
+    );
     const pairKey = `${normalizeEmail(item.email)}|${item.fullName.trim().toLowerCase()}`;
 
     if (
       existingHashes.has(emailHash) ||
       existingEmailNamePairs.has(pairKey) ||
-      sessionDeletedHashes.has(emailHash.toLowerCase())
+      sessionDeletedHashes.has(emailHash.toLowerCase()) ||
+      sessionDeletedHashes.has(contentHash.toLowerCase())
     ) {
       skippedCount += 1;
       continue;
+    }
+
+    try {
+      const [deletedSnap, contentDeletedSnap] = await Promise.all([
+        getDoc(doc(db, 'deletedSheetLocks', emailHash)),
+        getDoc(doc(db, 'deletedSheetLocks', contentHash)),
+      ]);
+      if (deletedSnap.exists() || contentDeletedSnap.exists()) {
+        sessionDeletedHashes.add(emailHash.toLowerCase());
+        skippedCount += 1;
+        continue;
+      }
+    } catch {
+      // Proceed to transaction which is also protected by firestore.rules
     }
 
     try {
