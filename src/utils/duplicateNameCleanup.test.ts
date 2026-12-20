@@ -24,47 +24,73 @@ function makeRec(overrides: Partial<RegistrationRecord>): RegistrationRecord {
   };
 }
 
-test('findExactDuplicateClusters identifies 100% identical primary names and pre-selects extras to delete', () => {
-  const risa1 = makeRec({ emailHash: '1'.repeat(64), createdAtMs: 1000 });
-  const risa2 = makeRec({ emailHash: '2'.repeat(64), createdAtMs: 2000 });
-  const risa3 = makeRec({ emailHash: '3'.repeat(64), createdAtMs: 3000 });
+test('findExactDuplicateClusters identifies 100% identical primary names in the same service and ignores different services', () => {
+  const risa1 = makeRec({ emailHash: '1'.repeat(64), serviceId: 'pagi', createdAtMs: 1000 });
+  const risa2 = makeRec({ emailHash: '2'.repeat(64), serviceId: 'pagi', createdAtMs: 2000 });
+  const risa3 = makeRec({ emailHash: '3'.repeat(64), serviceId: 'pagi', createdAtMs: 3000 });
 
-  const eka1 = makeRec({
+  const ekaPagi = makeRec({
     emailHash: '4'.repeat(64),
     fullName: 'Eka Theresia',
     email: 'ekatlubis96@gmail.com',
     serviceId: 'pagi',
     createdAtMs: 5000,
   });
-  const eka2 = makeRec({
+  const ekaSore = makeRec({
     emailHash: '5'.repeat(64),
     fullName: 'Eka Theresia',
     serviceId: 'sore',
-    createdAtMs: 4000, // earlier timestamp, but no real email -> eka1 with real email is kept
+    createdAtMs: 4000,
+  });
+  const budiSore1 = makeRec({
+    emailHash: '7'.repeat(64),
+    fullName: 'Budi Santoso',
+    email: 'budi@example.com',
+    serviceId: 'sore',
+    createdAtMs: 5000,
+  });
+  const budiSore2 = makeRec({
+    emailHash: '8'.repeat(64),
+    fullName: 'Budi Santoso',
+    serviceId: 'sore',
+    createdAtMs: 4000, // earlier timestamp, but no real email -> budiSore1 is kept
   });
 
   const unique = makeRec({
     emailHash: '6'.repeat(64),
     fullName: 'Daniel Wijaya',
     email: 'daniel@example.com',
+    serviceId: 'pagi',
   });
 
-  const clusters = findExactDuplicateClusters([risa3, risa1, risa2, eka2, eka1, unique]);
+  const clusters = findExactDuplicateClusters([
+    risa3,
+    risa1,
+    risa2,
+    ekaSore,
+    ekaPagi,
+    budiSore2,
+    budiSore1,
+    unique,
+  ]);
   assert.equal(clusters.length, 2);
 
   const selected = getDefaultSelectedDuplicateHashes(clusters);
   assert.equal(selected.length, 3);
   assert.ok(selected.includes('2'.repeat(64)));
   assert.ok(selected.includes('3'.repeat(64)));
-  assert.ok(selected.includes('5'.repeat(64)));
+  assert.ok(selected.includes('8'.repeat(64)));
   assert.ok(!selected.includes('1'.repeat(64)));
   assert.ok(!selected.includes('4'.repeat(64)));
+  assert.ok(!selected.includes('5'.repeat(64)));
+  assert.ok(!selected.includes('7'.repeat(64)));
 });
 
-test('findExactDuplicateClusters flags mutual cross-role duplicates as high-confidence while single-word remains manual', () => {
+test('findExactDuplicateClusters ignores cross-role companion matches and cross-service pairs', () => {
   const kezia = makeRec({
     emailHash: 'a'.repeat(64),
     fullName: 'Kezia Ega Naftali',
+    serviceId: 'pagi',
     seatCount: 2,
     companions: ['Endang Sriwiji Mumpuni'],
     createdAtMs: 1000,
@@ -72,6 +98,7 @@ test('findExactDuplicateClusters flags mutual cross-role duplicates as high-conf
   const endang = makeRec({
     emailHash: 'b'.repeat(64),
     fullName: 'Endang Sriwiji Mumpuni',
+    serviceId: 'pagi',
     seatCount: 2,
     companions: ['Kezia Ega Naftali'],
     createdAtMs: 2000,
@@ -80,6 +107,7 @@ test('findExactDuplicateClusters flags mutual cross-role duplicates as high-conf
   const louise = makeRec({
     emailHash: 'c'.repeat(64),
     fullName: 'Louise',
+    serviceId: 'pagi',
     seatCount: 5,
     companions: ['A', 'B', 'C', 'D'],
     createdAtMs: 1000,
@@ -87,17 +115,32 @@ test('findExactDuplicateClusters flags mutual cross-role duplicates as high-conf
   const eka = makeRec({
     emailHash: 'd'.repeat(64),
     fullName: 'Eka kristianti',
+    serviceId: 'pagi',
     seatCount: 5,
     companions: ['Louise', 'hendi', 'beny', 'joshua'],
     createdAtMs: 3000,
   });
 
-  const clusters = findExactDuplicateClusters([kezia, endang, louise, eka]);
-  assert.equal(clusters.length, 2);
+  const noviPagi = makeRec({
+    emailHash: 'e'.repeat(64),
+    fullName: 'Novi',
+    serviceId: 'pagi',
+    seatCount: 2,
+    companions: ['Andi'],
+    createdAtMs: 1000,
+  });
+  const nofiyiantiSore = makeRec({
+    emailHash: 'f'.repeat(64),
+    fullName: 'Nofiyianti Telaumbanua',
+    serviceId: 'sore',
+    seatCount: 2,
+    companions: ['Novi'],
+    createdAtMs: 2000,
+  });
 
-  const selected = getDefaultSelectedDuplicateHashes(clusters);
-  // Mutual pair pre-selects later record (endang), 1-word "Louise" stays unchecked by default
-  assert.deepEqual(selected, ['b'.repeat(64)]);
+  const clusters = findExactDuplicateClusters([kezia, endang, louise, eka, noviPagi, nofiyiantiSore]);
+  assert.equal(clusters.length, 0);
+  assert.deepEqual(getDefaultSelectedDuplicateHashes(clusters), []);
 });
 
 test('findMatchingSheetRowNumbersForDeletion matches exact rows and sorts descending so row deletion never shifts targets', () => {

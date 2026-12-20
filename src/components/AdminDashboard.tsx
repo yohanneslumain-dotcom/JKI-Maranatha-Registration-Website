@@ -55,6 +55,7 @@ import {
 } from '../services/registrationService';
 import {
   appendMissingRegistrationsToGoogleSheet,
+  deleteRecordsFromGoogleSheet,
   fetchServerRawSheetRows,
   getServerSheetSyncStatus,
   importNewRowsFromSheetValues,
@@ -211,6 +212,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [serviceFilter, setServiceFilter] = useState<'all' | ServiceId>('all');
   const [pendingDelete, setPendingDelete] = useState<RegistrationRecord | null>(null);
+  const [deleteErrorMsg, setDeleteErrorMsg] = useState<string | null>(null);
   const [editingRecord, setEditingRecord] = useState<RegistrationRecord | null>(null);
   const [editSuccessMsg, setEditSuccessMsg] = useState<string | null>(null);
   const [showDuplicateCleanup, setShowDuplicateCleanup] = useState(false);
@@ -819,10 +821,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
 
   const handleConfirmDelete = async () => {
     if (!pendingDelete) return;
-    setBusyId(pendingDelete.emailHash);
+    const target = pendingDelete;
+    setBusyId(target.emailHash);
+    setDeleteErrorMsg(null);
+    let sheetSummary = '';
+
     try {
-      await deleteRegistrationAndReleaseSeats(pendingDelete);
+      if (sheetsToken) {
+        try {
+          const sheetRes = await deleteRecordsFromGoogleSheet(sheetsToken, [target]);
+          const totalDeleted = sheetRes.deletedMainRows + sheetRes.deletedCheckInRows;
+          sheetSummary =
+            totalDeleted > 0
+              ? ' serta barisnya di Google Sheet ikut dihapus'
+              : ' (barisnya tidak ditemukan lagi di Google Sheet)';
+        } catch (err) {
+          if (err instanceof SheetsAuthError) {
+            clearCachedAccessToken();
+            setSheetsToken(null);
+            setWorkspaceEmail(null);
+            setDeleteErrorMsg(
+              'Sesi Google Sheet berakhir atau izin belum mencukupi. Klik "Sambungkan Google Sheet" di bawah lalu coba hapus lagi (data belum dihapus).'
+            );
+          } else {
+            setDeleteErrorMsg(
+              err instanceof Error
+                ? `${err.message} (Penghapusan dibatalkan agar data tidak muncul lagi dari Sheet.)`
+                : 'Gagal menghapus baris di Google Sheet. Penghapusan dibatalkan.'
+            );
+          }
+          return;
+        }
+      }
+
+      await deleteRegistrationAndReleaseSeats(target);
+      void triggerServerSheetSyncNow().catch(() => null);
       setPendingDelete(null);
+      setDeleteErrorMsg(null);
+      setEditSuccessMsg(
+        `Data "${target.fullName}" berhasil dihapus${sheetSummary} dan ${target.seatCount} kursi dikembalikan ke kuota.`
+      );
+      if (sheetsToken) {
+        void handleRefreshSheetPreview();
+      }
+    } catch (err) {
+      setDeleteErrorMsg(
+        err instanceof Error ? err.message : 'Gagal menghapus data pendaftar dari database.'
+      );
     } finally {
       setBusyId(null);
     }
@@ -1503,7 +1548,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
                         <button
                           type="button"
                           disabled={busyId === rec.emailHash}
-                          onClick={() => setPendingDelete(rec)}
+                          onClick={() => {
+                            setDeleteErrorMsg(null);
+                            setPendingDelete(rec);
+                          }}
                           aria-label={`Hapus pendaftaran ${rec.fullName}`}
                           title="Hapus Pendaftaran"
                           className="p-1.5 rounded-lg border border-[#E6DFD3] text-[#78716C] hover:text-[#991B1B] hover:border-[#FECACA] cursor-pointer"
@@ -1641,32 +1689,76 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
           aria-labelledby="delete-modal-title"
           className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
         >
-          <div className="bg-white border border-[#E6DFD3] rounded-xl max-w-md w-full p-6">
-            <h2
-              id="delete-modal-title"
-              className="font-serif text-xl font-semibold text-[#1C1917] mb-2"
-            >
-              Hapus Data Pendaftaran?
-            </h2>
-            <p className="text-sm text-[#57534E] leading-relaxed mb-6">
-              Data milik <strong className="text-[#1C1917]">{pendingDelete.fullName}</strong>
-              {hasRealEmail(pendingDelete.email) ? ` (${pendingDelete.email})` : ''} akan dihapus, {pendingDelete.seatCount} kursi akan dikembalikan ke kuota sesi, dan jemaat ini dapat didaftarkan ulang.
-            </p>
-            <div className="flex items-center justify-end gap-3">
+          <div className="bg-white border border-[#E6DFD3] rounded-xl max-w-md w-full p-6 space-y-4">
+            <div>
+              <h2
+                id="delete-modal-title"
+                className="font-serif text-xl font-semibold text-[#1C1917] mb-2"
+              >
+                Hapus Data Pendaftaran?
+              </h2>
+              <p className="text-sm text-[#57534E] leading-relaxed">
+                Data milik <strong className="text-[#1C1917]">{pendingDelete.fullName}</strong>
+                {hasRealEmail(pendingDelete.email) ? ` (${pendingDelete.email})` : ''} akan dihapus, {pendingDelete.seatCount} kursi akan dikembalikan ke kuota sesi, dan jemaat ini dapat didaftarkan ulang.
+              </p>
+            </div>
+
+            {sheetsToken ? (
+              <div className="text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg p-3 leading-relaxed">
+                Google Sheet tersambung — baris milik <strong>{pendingDelete.fullName}</strong> di Google Sheet juga akan ikut dihapus otomatis supaya tidak muncul lagi saat di-refresh.
+              </div>
+            ) : (
+              <div className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-3 space-y-2 leading-relaxed">
+                <p>
+                  <strong>Perhatian:</strong> Google Sheet belum tersambung. Jika data ini berasal dari Google Sheet, data akan <strong>muncul lagi saat di-refresh</strong> kecuali barisnya di Sheet ikut dihapus.
+                </p>
+                <button
+                  type="button"
+                  disabled={busyId === pendingDelete.emailHash}
+                  onClick={() => {
+                    setDeleteErrorMsg(null);
+                    void handleConnectWorkspace();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#14362A] rounded-lg hover:bg-[#0E281F] cursor-pointer disabled:opacity-60"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sambungkan Google Sheet</span>
+                </button>
+              </div>
+            )}
+
+            {deleteErrorMsg && (
+              <div
+                role="alert"
+                className="text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3 leading-relaxed"
+              >
+                {deleteErrorMsg}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-1">
               <button
                 type="button"
-                onClick={() => setPendingDelete(null)}
-                className="px-4 py-2 text-sm font-medium text-[#57534E] bg-white border border-[#D6CEBE] rounded-lg hover:text-[#1C1917] cursor-pointer"
+                disabled={busyId === pendingDelete.emailHash}
+                onClick={() => {
+                  setPendingDelete(null);
+                  setDeleteErrorMsg(null);
+                }}
+                className="px-4 py-2 text-sm font-medium text-[#57534E] bg-white border border-[#D6CEBE] rounded-lg hover:text-[#1C1917] cursor-pointer disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={busyId === pendingDelete.emailHash}
-                onClick={handleConfirmDelete}
+                onClick={() => void handleConfirmDelete()}
                 className="px-4 py-2 text-sm font-semibold text-white bg-[#991B1B] rounded-lg hover:bg-[#7F1D1D] cursor-pointer disabled:opacity-60"
               >
-                Ya, Hapus Data
+                {busyId === pendingDelete.emailHash
+                  ? 'Menghapus...'
+                  : sheetsToken
+                    ? 'Hapus di Web & Sheet'
+                    : 'Hapus di Web Saja'}
               </button>
             </div>
           </div>

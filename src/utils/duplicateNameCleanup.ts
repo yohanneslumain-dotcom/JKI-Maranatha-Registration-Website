@@ -6,7 +6,7 @@ import {
   parseSheetServiceId,
   sanitizeSheetPhone,
 } from './googleSheetImport';
-import { isPlaceholderCompanionName, normalizePersonName, normalizePhoneKey } from './nameRegistry';
+import { normalizePersonName, normalizePhoneKey } from './nameRegistry';
 import { hasRealEmail, hasRealPhone, RegistrationRecord } from './registrationValidation';
 
 export interface DuplicateCandidateItem {
@@ -41,38 +41,29 @@ function compareKeepPriority(a: RegistrationRecord, b: RegistrationRecord): numb
   return a.createdAtMs - b.createdAtMs;
 }
 
-function pairKey(hashA: string, hashB: string): string {
-  return hashA < hashB ? `${hashA}|${hashB}` : `${hashB}|${hashA}`;
-}
-
 export function findExactDuplicateClusters(
   records: RegistrationRecord[]
 ): ExactDuplicateCluster[] {
   const clusters: ExactDuplicateCluster[] = [];
-  const primaryGroupedPairs = new Set<string>();
 
-  // 1. 100% Exact primary registrant name duplicates
-  const byPrimaryName = new Map<string, RegistrationRecord[]>();
+  // Only flag 100% exact primary registrant name duplicates within the SAME service
+  const byServiceAndPrimaryName = new Map<string, RegistrationRecord[]>();
   for (const rec of records) {
     const key = normalizePersonName(rec.fullName);
     if (key.length < 2) continue;
-    const list = byPrimaryName.get(key) ?? [];
+    const scopedKey = `${rec.serviceId}:${key}`;
+    const list = byServiceAndPrimaryName.get(scopedKey) ?? [];
     list.push(rec);
-    byPrimaryName.set(key, list);
+    byServiceAndPrimaryName.set(scopedKey, list);
   }
 
-  for (const [normKey, group] of byPrimaryName.entries()) {
+  for (const [scopedKey, group] of byServiceAndPrimaryName.entries()) {
     if (group.length < 2) continue;
     const sorted = [...group].sort(compareKeepPriority);
-
-    for (let i = 0; i < sorted.length; i += 1) {
-      for (let j = i + 1; j < sorted.length; j += 1) {
-        primaryGroupedPairs.add(pairKey(sorted[i].emailHash, sorted[j].emailHash));
-      }
-    }
+    const sessionLabel = sorted[0].serviceId === 'pagi' ? 'Sesi Pagi' : 'Sesi Sore';
 
     clusters.push({
-      id: `primary:${normKey}`,
+      id: `primary:${scopedKey}`,
       displayName: sorted[0].fullName,
       kind: 'exact_primary',
       defaultSelectExtraForDeletion: true,
@@ -82,78 +73,10 @@ export function findExactDuplicateClusters(
         matchRole: 'primary',
         reason:
           idx === 0
-            ? 'Data utama dipertahankan'
-            : 'Nama pendaftar 100% sama dengan data utama',
+            ? `Data utama dipertahankan (${sessionLabel})`
+            : `Nama pendaftar 100% sama di ${sessionLabel}`,
       })),
     });
-  }
-
-  // 2. 100% Exact match between primary name and another record's companion name
-  const companionOwnersByName = new Map<
-    string,
-    { record: RegistrationRecord; companionRaw: string }[]
-  >();
-  for (const rec of records) {
-    for (const comp of rec.companions) {
-      if (isPlaceholderCompanionName(comp)) continue;
-      const key = normalizePersonName(comp);
-      if (key.length < 2) continue;
-      const list = companionOwnersByName.get(key) ?? [];
-      list.push({ record: rec, companionRaw: comp });
-      companionOwnersByName.set(key, list);
-    }
-  }
-
-  const emittedCrossRoleKeys = new Set<string>();
-  for (const [normKey, primaryGroup] of byPrimaryName.entries()) {
-    const companionMatches = companionOwnersByName.get(normKey);
-    if (!companionMatches || companionMatches.length === 0) continue;
-
-    const primaryRec = [...primaryGroup].sort(compareKeepPriority)[0];
-    for (const compMatch of companionMatches) {
-      const otherRec = compMatch.record;
-      if (otherRec.emailHash === primaryRec.emailHash) continue;
-
-      const pk = pairKey(primaryRec.emailHash, otherRec.emailHash);
-      if (primaryGroupedPairs.has(pk) || emittedCrossRoleKeys.has(pk)) continue;
-      emittedCrossRoleKeys.add(pk);
-
-      const twoRecords = [primaryRec, otherRec].sort(compareKeepPriority);
-      const keepRec = twoRecords[0];
-      const deleteRec = twoRecords[1];
-
-      const words = normKey.split(' ').filter((w) => w.length >= 2);
-      const isMutual =
-        keepRec.companions.some((c) => normalizePersonName(c) === normalizePersonName(deleteRec.fullName)) &&
-        deleteRec.companions.some((c) => normalizePersonName(c) === normalizePersonName(keepRec.fullName));
-      const isHighConfidence = words.length >= 2 || isMutual;
-
-      clusters.push({
-        id: `cross:${pk}`,
-        displayName: primaryRec.fullName,
-        kind: 'exact_cross_role',
-        defaultSelectExtraForDeletion: isHighConfidence,
-        items: [
-          {
-            record: keepRec,
-            recommendedAction: 'keep',
-            matchRole: keepRec.emailHash === primaryRec.emailHash ? 'primary' : 'companion',
-            reason:
-              keepRec.emailHash === primaryRec.emailHash
-                ? 'Terdaftar sebagai pendaftar utama'
-                : `Mendaftarkan "${compMatch.companionRaw}" sebagai anggota rombongan`,
-          },
-          {
-            record: deleteRec,
-            recommendedAction: 'delete',
-            matchRole: deleteRec.emailHash === primaryRec.emailHash ? 'primary' : 'companion',
-            reason: isMutual
-              ? 'Pendaftaran silang 100% nama lengkap sama di kedua baris'
-              : `Nama "${primaryRec.fullName}" tercatat ganda sebagai pendaftar & pendamping`,
-          },
-        ],
-      });
-    }
   }
 
   return clusters;
@@ -230,8 +153,12 @@ export function findMatchingSheetRowNumbersForDeletion(
       if (targetEmail && rowEmail === targetEmail) score += 40;
       else if (!targetEmail && !rowEmail) score += 10;
 
-      const rowPhoneNorm = normalizePhoneKey(sanitizeSheetPhone(String(row[cols.phoneIdx] ?? '')));
-      if (targetPhone && rowPhoneNorm === targetPhone) score += 30;
+      const rawRowPhone = String(row[cols.phoneIdx] ?? '').replace(/^'+/, '').trim();
+      const rowPhoneNorm = normalizePhoneKey(sanitizeSheetPhone(rawRowPhone));
+      if (targetPhone && rowPhoneNorm === targetPhone) {
+        score += 30;
+        if (rawRowPhone && rec.phone.trim() === rawRowPhone) score += 5;
+      }
 
       const rowTimestamp = String(row[cols.timestampIdx] ?? '').trim();
       if (rowTimestamp && rowTimestamp === targetTimestamp) score += 25;

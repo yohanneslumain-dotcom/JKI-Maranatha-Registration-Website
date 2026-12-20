@@ -252,8 +252,8 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
               Bersihkan Nama 100% Sama
             </h2>
             <p className="text-xs text-[#57534E] mt-1">
-              Hanya menampilkan nama dengan kesamaan 100% persis. Data utama terbaik ditandai{' '}
-              <strong className="text-[#14362A]">Pertahankan</strong>, sedangkan salinannya dapat dicentang untuk dihapus.
+              Hanya berlaku jika <strong>Nama Pendaftar 100% sama</strong> dan berada pada <strong>sesi ibadah yang sama</strong> (selain itu tetap aman). Data utama terbaik ditandai{' '}
+              <strong className="text-[#14362A]">Pertahankan</strong>.
             </p>
           </div>
           <button
@@ -390,6 +390,9 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
                       <div className="flex items-center gap-2">
                         <span className="font-serif font-semibold text-base text-[#14362A]">
                           {cluster.displayName}
+                        </span>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14362A] text-white">
+                          {cluster.items[0]?.record.serviceId === 'pagi' ? 'Sesi Pagi' : 'Sesi Sore'}
                         </span>
                         <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-white border border-[#D6CEBE] text-[#785927]">
                           {cluster.kind === 'exact_primary'

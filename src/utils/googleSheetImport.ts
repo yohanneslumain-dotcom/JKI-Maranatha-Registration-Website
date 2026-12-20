@@ -127,7 +127,7 @@ export function parseSheetTimestampMs(rawTimestamp: string): number {
     const hour = Number.parseInt(dmyMatch[4] || '0', 10);
     const min = Number.parseInt(dmyMatch[5] || '0', 10);
     const sec = Number.parseInt(dmyMatch[6] || '0', 10);
-    const ms = new Date(year, month, day, hour, min, sec).getTime();
+    const ms = Date.UTC(year, month, day, hour - 7, min, sec);
     if (Number.isFinite(ms)) return ms;
   }
 
