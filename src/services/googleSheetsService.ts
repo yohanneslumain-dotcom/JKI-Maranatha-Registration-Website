@@ -1,6 +1,10 @@
 import { auth } from '../firebase';
 import { GOOGLE_SHEET_CONFIG } from '../constants/eventConfig';
 import {
+  findMatchingSheetRowNumbersForDeletion,
+  findMatchingStaticCheckInRowsForDeletion,
+} from '../utils/duplicateNameCleanup';
+import {
   buildAppendRangeA1,
   buildAppendValuesForSheet,
   findRecordsMissingFromSheet,
@@ -25,6 +29,13 @@ export interface SpreadsheetMeta {
   title: string;
   firstSheetTitle: string;
   sheetTitles: string[];
+  sheetIdsByTitle: Record<string, number>;
+}
+
+export interface DeleteSheetRowsResult {
+  deletedMainRows: number;
+  deletedCheckInRows: number;
+  unmatchedInSheetCount: number;
 }
 
 export interface CheckInSheetSyncResult {
@@ -151,7 +162,7 @@ export async function fetchSpreadsheetMeta(
 ): Promise<SpreadsheetMeta> {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
-  )}?fields=properties.title,sheets.properties.title`;
+  )}?fields=properties.title,sheets.properties(sheetId,title)`;
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -163,9 +174,18 @@ export async function fetchSpreadsheetMeta(
 
   const data = await res.json();
   const sheets = Array.isArray(data?.sheets) ? data.sheets : [];
-  const sheetTitles: string[] = sheets
-    .map((s: { properties?: { title?: unknown } }) => String(s?.properties?.title ?? '').trim())
-    .filter((t: string) => t.length > 0);
+  const sheetTitles: string[] = [];
+  const sheetIdsByTitle: Record<string, number> = {};
+
+  for (const s of sheets as { properties?: { sheetId?: unknown; title?: unknown } }[]) {
+    const title = String(s?.properties?.title ?? '').trim();
+    if (!title) continue;
+    sheetTitles.push(title);
+    if (typeof s?.properties?.sheetId === 'number' && Number.isFinite(s.properties.sheetId)) {
+      sheetIdsByTitle[title] = s.properties.sheetId;
+    }
+  }
+
   const firstSheetTitle = sheetTitles[0];
   if (!firstSheetTitle) {
     throw new Error('Tab sheet pertama tidak ditemukan pada Google Sheet target.');
@@ -176,6 +196,7 @@ export async function fetchSpreadsheetMeta(
     title: String(data?.properties?.title || GOOGLE_SHEET_CONFIG.spreadsheetTitle),
     firstSheetTitle,
     sheetTitles,
+    sheetIdsByTitle,
   };
 }
 
@@ -443,6 +464,109 @@ export async function syncCheckInRecordsToSessionTabs(
   }
 
   return result;
+}
+
+export async function deleteRecordsFromGoogleSheet(
+  accessToken: string,
+  recordsToDelete: RegistrationRecord[],
+  spreadsheetId: string = GOOGLE_SHEET_CONFIG.spreadsheetId
+): Promise<DeleteSheetRowsResult> {
+  if (recordsToDelete.length === 0) {
+    return {
+      deletedMainRows: 0,
+      deletedCheckInRows: 0,
+      unmatchedInSheetCount: 0,
+    };
+  }
+
+  const preview = await readSheetPreview(accessToken, spreadsheetId);
+  const firstSheetId = preview.meta.sheetIdsByTitle[preview.meta.firstSheetTitle];
+  const requests: {
+    deleteDimension: {
+      range: {
+        sheetId: number;
+        dimension: 'ROWS';
+        startIndex: number;
+        endIndex: number;
+      };
+    };
+  }[] = [];
+
+  const mainMatch = findMatchingSheetRowNumbersForDeletion(recordsToDelete, preview.rows);
+  if (typeof firstSheetId === 'number') {
+    for (const rowNumber of mainMatch.matchedRowNumbersDesc) {
+      requests.push({
+        deleteDimension: {
+          range: {
+            sheetId: firstSheetId,
+            dimension: 'ROWS',
+            startIndex: rowNumber - 1,
+            endIndex: rowNumber,
+          },
+        },
+      });
+    }
+  }
+
+  let deletedCheckInRows = 0;
+  for (const serviceId of ['pagi', 'sore'] as const) {
+    const sessionRecords = recordsToDelete.filter((r) => r.serviceId === serviceId);
+    if (sessionRecords.length === 0) continue;
+
+    const tabTitle = resolveCheckInTabTitle(preview.meta.sheetTitles, serviceId);
+    if (!tabTitle) continue;
+    const tabSheetId = preview.meta.sheetIdsByTitle[tabTitle];
+    if (typeof tabSheetId !== 'number') continue;
+
+    const [displayRows, formulaRows] = await Promise.all([
+      readSheetTabValues(accessToken, spreadsheetId, tabTitle, 'A1:D5000', 'FORMATTED_VALUE'),
+      readSheetTabValues(accessToken, spreadsheetId, tabTitle, 'A2:D2', 'FORMULA'),
+    ]);
+
+    const staticRowNumbersDesc = findMatchingStaticCheckInRowsForDeletion(
+      sessionRecords,
+      displayRows,
+      formulaRows[0] ?? []
+    );
+    for (const rowNumber of staticRowNumbersDesc) {
+      requests.push({
+        deleteDimension: {
+          range: {
+            sheetId: tabSheetId,
+            dimension: 'ROWS',
+            startIndex: rowNumber - 1,
+            endIndex: rowNumber,
+          },
+        },
+      });
+      deletedCheckInRows += 1;
+    }
+  }
+
+  if (requests.length > 0) {
+    const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}:batchUpdate`;
+
+    const res = await fetch(batchUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ requests }),
+    });
+
+    if (!res.ok) {
+      await throwSheetsResponseError(res);
+    }
+  }
+
+  return {
+    deletedMainRows: typeof firstSheetId === 'number' ? mainMatch.matchedRowNumbersDesc.length : 0,
+    deletedCheckInRows,
+    unmatchedInSheetCount: mainMatch.unmatchedEmailHashes.length,
+  };
 }
 
 async function requestSheetServerApi<T>(path: string, method: 'GET' | 'POST'): Promise<T> {

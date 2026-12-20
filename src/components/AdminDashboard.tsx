@@ -21,6 +21,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { DuplicateCleanupModal } from './DuplicateCleanupModal';
 import { EditRegistrationModal } from './EditRegistrationModal';
 import { EmailQrModal } from './EmailQrModal';
 import { QrCheckInModal, QrSheetSyncFeedback } from './QrCheckInModal';
@@ -66,6 +67,10 @@ import {
   syncCheckInRecordsToSessionTabs,
   triggerServerSheetSyncNow,
 } from '../services/googleSheetsService';
+import {
+  findExactDuplicateClusters,
+  getDefaultSelectedDuplicateHashes,
+} from '../utils/duplicateNameCleanup';
 import { findRecordsMissingFromSheet } from '../utils/googleSheetAppend';
 import { defaultCheckInTabTitle, resolveCheckInTabTitle } from '../utils/googleSheetCheckIn';
 import {
@@ -208,6 +213,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const [pendingDelete, setPendingDelete] = useState<RegistrationRecord | null>(null);
   const [editingRecord, setEditingRecord] = useState<RegistrationRecord | null>(null);
   const [editSuccessMsg, setEditSuccessMsg] = useState<string | null>(null);
+  const [showDuplicateCleanup, setShowDuplicateCleanup] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [qrPreviewRecord, setQrPreviewRecord] = useState<RegistrationRecord | null>(null);
@@ -469,6 +475,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
     setQrPreviewRecord(null);
     setEditingRecord(null);
     setEditSuccessMsg(null);
+    setShowDuplicateCleanup(false);
     setEmailQrTargets(null);
     setWaQrTargets(null);
     await signOutAdmin();
@@ -671,6 +678,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
   const checkedInRecords = useMemo(
     () => records.filter((r) => r.checkedIn),
     [records]
+  );
+
+  const exactDuplicateClusters = useMemo(
+    () => findExactDuplicateClusters(records),
+    [records]
+  );
+
+  const defaultDuplicateDeleteCount = useMemo(
+    () => getDefaultSelectedDuplicateHashes(exactDuplicateClusters).length,
+    [exactDuplicateClusters]
   );
 
   const pagiCheckInTabName = useMemo(() => {
@@ -1107,6 +1124,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             >
               <Mail className="w-4 h-4" aria-hidden="true" />
               <span>Kirim QR ke Email ({emailEligibleTargets.length})</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="open-duplicate-cleanup-btn"
+              disabled={loadingRecords || exactDuplicateClusters.length === 0}
+              onClick={() => {
+                setEditSuccessMsg(null);
+                setShowDuplicateCleanup(true);
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                exactDuplicateClusters.length > 0
+                  ? 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA] hover:bg-[#FEE2E2]'
+                  : 'text-[#57534E] bg-white border-[#D6CEBE]'
+              }`}
+            >
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {exactDuplicateClusters.length === 0
+                  ? 'Nama 100% Sama (0)'
+                  : `Bersihkan Nama 100% Sama (${defaultDuplicateDeleteCount > 0 ? defaultDuplicateDeleteCount : exactDuplicateClusters.length})`}
+              </span>
             </button>
 
             {!sheetsToken ? (
@@ -1694,6 +1733,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ quotas }) => {
             );
           }}
           onClose={() => setEditingRecord(null)}
+        />
+      )}
+
+      {/* Portal-Only 100% Exact Duplicate Name Cleanup Modal */}
+      {showDuplicateCleanup && (
+        <DuplicateCleanupModal
+          records={records}
+          sheetsToken={sheetsToken}
+          onConnectGoogle={() => handleConnectWorkspace(true)}
+          onTokenInvalidated={() => {
+            clearCachedAccessToken();
+            setSheetsToken(null);
+            setWorkspaceEmail(null);
+          }}
+          onCleanupComplete={(summaryText) => {
+            setShowDuplicateCleanup(false);
+            setEditSuccessMsg(summaryText);
+            if (sheetsToken) {
+              void handleRefreshSheetPreview();
+            }
+          }}
+          onClose={() => setShowDuplicateCleanup(false)}
         />
       )}
     </section>
